@@ -5,7 +5,7 @@ edition = "2021"
 description = "Fast, low-RAM offline PDF toolkit in Rust"
 
 [dependencies]
-eframe = "0.31"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 lopdf = "0.35"
 rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

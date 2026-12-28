@@ -564,10 +564,6 @@ impl PdfToolkitApp {
 }
 
 impl eframe::App for PdfToolkitApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        sys_util::save_dark_mode(self.dark_mode);
-    }
-
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_job(ctx);
         self.handle_dropped_files(ctx);
@@ -2008,12 +2004,25 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        vsync: false,
+        multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         ..Default::default()
     };
 
-    eframe::run_native(
+    if let Err(err) = eframe::run_native(
         "Offline PDF Toolkit",
         options,
         Box::new(|_cc| Ok(Box::new(PdfToolkitApp::default()))),
-    )
+    ) {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let log_dir = PathBuf::from(appdata).join("rust-pdf-toolkit");
+            let _ = std::fs::create_dir_all(&log_dir);
+            let _ = std::fs::write(log_dir.join("last_error.log"), format!("{:?}\n", err));
+        }
+        return Err(err);
+    }
+    Ok(())
 }
