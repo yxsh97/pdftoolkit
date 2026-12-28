@@ -1,0 +1,30 @@
+[package]
+name = "rust-pdf-toolkit"
+version = "0.1.0"
+edition = "2021"
+description = "Fast, low-RAM offline PDF toolkit in Rust"
+
+[dependencies]
+eframe = "0.31"
+lopdf = "0.35"
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+windows = { version = "0.58", features = [
+    "Data_Pdf",
+    "Storage",
+    "Storage_Streams",
+    "Foundation",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
