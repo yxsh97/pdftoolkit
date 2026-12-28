@@ -6,7 +6,6 @@ mod sys_util;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use pdf_ops::{format_bytes, PageNumFormat, PageNumPosition, PdfMetadataInfo};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -14,7 +13,6 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tool {
     View,
-    Merge,
     Split,
     Rotate,
     DeleteReorder,
@@ -22,16 +20,17 @@ enum Tool {
     Watermark,
     PageNumbers,
     ExtractText,
-    ImagesToPdf,
     Metadata,
     Unlock,
+    Merge,
+    ImagesToPdf,
 }
 
 impl Tool {
-    fn all() -> [Tool; 12] {
+    /// Tools shown on the Options Hub after a PDF is opened.
+    fn pdf_actions() -> [Tool; 11] {
         [
             Tool::View,
-            Tool::Merge,
             Tool::Split,
             Tool::Rotate,
             Tool::DeleteReorder,
@@ -39,49 +38,59 @@ impl Tool {
             Tool::Watermark,
             Tool::PageNumbers,
             Tool::ExtractText,
-            Tool::ImagesToPdf,
             Tool::Metadata,
             Tool::Unlock,
+            Tool::Merge,
         ]
     }
 
     fn label(self) -> &'static str {
         match self {
             Tool::View => "View PDF",
-            Tool::Merge => "Merge PDFs",
-            Tool::Split => "Split / Extract",
+            Tool::Split => "Split / Extract Pages",
             Tool::Rotate => "Rotate Pages",
             Tool::DeleteReorder => "Delete & Reorder",
             Tool::Compress => "Compress / Optimize",
-            Tool::Watermark => "Watermark",
-            Tool::PageNumbers => "Page Numbers",
+            Tool::Watermark => "Add Watermark",
+            Tool::PageNumbers => "Add Page Numbers",
             Tool::ExtractText => "Extract Text",
-            Tool::ImagesToPdf => "Images to PDF",
             Tool::Metadata => "Inspect & Metadata",
             Tool::Unlock => "Unlock PDF",
+            Tool::Merge => "Merge with More PDFs",
+            Tool::ImagesToPdf => "Images to PDF",
         }
     }
 
-    fn description(self) -> &'static str {
+    fn short_desc(self) -> &'static str {
         match self {
-            Tool::View => "Open and read PDF documents offline with page navigation, zoom, and fullscreen view.",
-            Tool::Merge => "Combine multiple PDF documents into a single file in your chosen order.",
-            Tool::Split => "Extract specific page ranges into a new PDF, or split every page into separate files.",
-            Tool::Rotate => "Rotate all pages or specific page ranges by 90°, 180°, or 270° clockwise.",
-            Tool::DeleteReorder => "Remove unwanted pages or rearrange pages into any custom order.",
-            Tool::Compress => "Prune unused objects and compress PDF streams to reduce file size offline.",
-            Tool::Watermark => "Stamp a clean diagonal or header text watermark across selected pages.",
-            Tool::PageNumbers => "Add clean page numbers (e.g., Page 1 of 10) to every page.",
-            Tool::ExtractText => "Extract readable plain text from any PDF page range to copy or save as .txt.",
-            Tool::ImagesToPdf => "Convert PNG, JPEG, or WebP images into a compact, multi-page PDF.",
-            Tool::Metadata => "Inspect PDF properties, edit Title/Author/Keywords, or strip all metadata for privacy.",
-            Tool::Unlock => "Remove password protection from an encrypted PDF using its password.",
+            Tool::View => "Read pages, zoom smoothly, or open fullscreen.",
+            Tool::Split => "Extract page ranges or split every page into separate PDFs.",
+            Tool::Rotate => "Rotate all or selected pages by 90°, 180°, or 270°.",
+            Tool::DeleteReorder => "Remove unwanted pages or rearrange page order.",
+            Tool::Compress => "Reduce file size by pruning unused objects and compressing streams.",
+            Tool::Watermark => "Stamp a translucent diagonal or header text watermark.",
+            Tool::PageNumbers => "Stamp page numbers (e.g. Page 1 of 10) on every page.",
+            Tool::ExtractText => "Extract plain text to copy or save as a .txt file.",
+            Tool::Metadata => "View properties, edit Title/Author, or strip metadata.",
+            Tool::Unlock => "Remove password protection using the document password.",
+            Tool::Merge => "Combine this PDF with additional PDF files in any order.",
+            Tool::ImagesToPdf => "Convert PNG, JPG, or WebP images into a multi-page PDF.",
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    /// Initial screen: Open a PDF (or start Merge / Images to PDF).
+    Home,
+    /// Options hub shown ONLY after a PDF is opened: choose what to do with this PDF.
+    ActionHub,
+    /// Active tool working on the opened PDF (or standalone Merge / Images to PDF).
+    ToolView(Tool),
+}
+
 #[derive(Clone, Debug)]
-struct ToolStatus {
+struct StatusBanner {
     ok: bool,
     text: String,
     output_path: Option<PathBuf>,
@@ -93,15 +102,16 @@ enum JobOutcome {
         text: String,
         output_path: Option<PathBuf>,
     },
-    MetadataLoaded(Tool, Result<PdfMetadataInfo, String>),
+    MetadataLoaded(Result<PdfMetadataInfo, String>),
     TextExtracted(Result<String, String>),
     PageRendered(Result<pdf_viewer::RenderedPage, String>),
 }
 
 struct Palette {
     bg: Color32,
-    sidebar: Color32,
+    header: Color32,
     card: Color32,
+    card_hover: Color32,
     border: Color32,
     text: Color32,
     muted: Color32,
@@ -116,26 +126,28 @@ impl Palette {
         if dark {
             Self {
                 bg: Color32::from_rgb(20, 22, 27),
-                sidebar: Color32::from_rgb(26, 29, 36),
+                header: Color32::from_rgb(26, 29, 36),
                 card: Color32::from_rgb(31, 35, 43),
+                card_hover: Color32::from_rgb(39, 44, 55),
                 border: Color32::from_rgb(52, 58, 70),
                 text: Color32::from_rgb(238, 241, 246),
                 muted: Color32::from_rgb(152, 162, 179),
                 accent: Color32::from_rgb(59, 130, 246),
-                accent_soft: Color32::from_rgba_unmultiplied(59, 130, 246, 38),
+                accent_soft: Color32::from_rgba_unmultiplied(59, 130, 246, 36),
                 success: Color32::from_rgb(34, 197, 94),
                 danger: Color32::from_rgb(244, 63, 94),
             }
         } else {
             Self {
                 bg: Color32::from_rgb(246, 248, 251),
-                sidebar: Color32::from_rgb(255, 255, 255),
+                header: Color32::from_rgb(255, 255, 255),
                 card: Color32::from_rgb(255, 255, 255),
-                border: Color32::from_rgb(222, 228, 237),
+                card_hover: Color32::from_rgb(241, 245, 252),
+                border: Color32::from_rgb(220, 226, 236),
                 text: Color32::from_rgb(23, 29, 39),
                 muted: Color32::from_rgb(100, 113, 132),
                 accent: Color32::from_rgb(37, 99, 235),
-                accent_soft: Color32::from_rgba_unmultiplied(37, 99, 235, 24),
+                accent_soft: Color32::from_rgba_unmultiplied(37, 99, 235, 22),
                 success: Color32::from_rgb(22, 163, 74),
                 danger: Color32::from_rgb(220, 38, 38),
             }
@@ -144,14 +156,16 @@ impl Palette {
 }
 
 struct PdfToolkitApp {
-    tool: Tool,
+    screen: Screen,
     dark_mode: bool,
 
-    // Per-tool isolated single-PDF input (selecting a PDF in one tool never affects other tools)
-    tool_inputs: HashMap<Tool, PathBuf>,
-    tool_pages: HashMap<Tool, usize>,
+    // Currently opened PDF (drives ActionHub and all PDF tools)
+    active_pdf: Option<PathBuf>,
+    active_pdf_pages: Option<usize>,
+    active_pdf_size: Option<u64>,
+    needs_initial_inspect: bool,
 
-    // Merge / Images multi-file lists
+    // Multi-file tools
     merge_files: Vec<PathBuf>,
     image_files: Vec<PathBuf>,
     images_fit_a4: bool,
@@ -176,7 +190,7 @@ struct PdfToolkitApp {
     wm_text: String,
     wm_font_size: f32,
     wm_diagonal: bool,
-    wm_shade: f32,
+    wm_opacity: f32,
     wm_ranges: String,
 
     // Page Numbers
@@ -195,8 +209,8 @@ struct PdfToolkitApp {
     // Unlock
     unlock_password: String,
 
-    // Built-in PDF Viewer (only 1 rendered page texture in memory at a time)
-    viewer_page: u32, // 0-based
+    // Built-in PDF Viewer
+    viewer_page: u32,
     viewer_total_pages: u32,
     viewer_zoom: f32,
     viewer_fit_width: bool,
@@ -207,12 +221,11 @@ struct PdfToolkitApp {
     viewer_needs_render: bool,
     viewer_fullscreen: bool,
 
-    // Background worker & per-tool status (completely isolated per feature)
+    // Background worker & current-screen banner
     job_rx: Option<Receiver<JobOutcome>>,
-    job_tool: Option<Tool>,
-    tool_status: HashMap<Tool, ToolStatus>,
+    banner: Option<StatusBanner>,
 
-    // Lazy RAM readout (updated only every ~2s on interaction / repaint, zero idle polling)
+    // Lazy RAM readout
     ram_mb: f64,
     last_ram_check: Instant,
 }
@@ -225,17 +238,21 @@ impl Default for PdfToolkitApp {
             .filter(|p| p.is_file() && is_pdf(p));
 
         let has_cli = initial_cli_pdf.is_some();
-
-        let mut tool_inputs = HashMap::new();
-        if let Some(cli_pdf) = initial_cli_pdf {
-            tool_inputs.insert(Tool::View, cli_pdf);
-        }
+        let cli_size = initial_cli_pdf
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()));
 
         Self {
-            tool: Tool::View,
+            screen: if has_cli {
+                Screen::ActionHub
+            } else {
+                Screen::Home
+            },
             dark_mode: sys_util::load_dark_mode(),
-            tool_inputs,
-            tool_pages: HashMap::new(),
+            active_pdf: initial_cli_pdf,
+            active_pdf_pages: None,
+            active_pdf_size: cli_size,
+            needs_initial_inspect: has_cli,
             merge_files: Vec::new(),
             image_files: Vec::new(),
             images_fit_a4: true,
@@ -250,7 +267,7 @@ impl Default for PdfToolkitApp {
             wm_text: "CONFIDENTIAL".to_string(),
             wm_font_size: 48.0,
             wm_diagonal: true,
-            wm_shade: 0.25,
+            wm_opacity: 0.25,
             wm_ranges: "all".to_string(),
             pn_pos: PageNumPosition::BottomCenter,
             pn_fmt: PageNumFormat::PageNOfTotal,
@@ -268,11 +285,10 @@ impl Default for PdfToolkitApp {
             viewer_password: String::new(),
             viewer_texture: None,
             viewer_page_dims: [0.0, 0.0],
-            viewer_needs_render: has_cli,
+            viewer_needs_render: false,
             viewer_fullscreen: false,
             job_rx: None,
-            job_tool: None,
-            tool_status: HashMap::new(),
+            banner: None,
             ram_mb: sys_util::current_ram_mb(),
             last_ram_check: Instant::now(),
         }
@@ -284,38 +300,23 @@ impl PdfToolkitApp {
         self.job_rx.is_some()
     }
 
-    fn is_current_tool_busy(&self) -> bool {
-        self.job_rx.is_some() && self.job_tool == Some(self.tool)
+    fn set_banner(&mut self, ok: bool, text: impl Into<String>, output_path: Option<PathBuf>) {
+        self.banner = Some(StatusBanner {
+            ok,
+            text: text.into(),
+            output_path,
+        });
     }
 
-    fn set_tool_status(&mut self, tool: Tool, ok: bool, text: String, output_path: Option<PathBuf>) {
-        self.tool_status.insert(
-            tool,
-            ToolStatus {
-                ok,
-                text,
-                output_path,
-            },
-        );
-    }
-
-    fn spawn_job<F>(&mut self, ctx: &egui::Context, f: F)
-    where
-        F: FnOnce() -> JobOutcome + Send + 'static,
-    {
-        self.spawn_job_for(ctx, self.tool, true, f);
-    }
-
-    fn spawn_job_for<F>(&mut self, ctx: &egui::Context, target_tool: Tool, show_progress: bool, f: F)
+    fn spawn_job<F>(&mut self, ctx: &egui::Context, show_progress: bool, f: F)
     where
         F: FnOnce() -> JobOutcome + Send + 'static,
     {
         let (tx, rx) = mpsc::channel();
         let ctx_clone = ctx.clone();
         self.job_rx = Some(rx);
-        self.job_tool = Some(target_tool);
         if show_progress {
-            self.set_tool_status(target_tool, true, "Processing offline...".to_string(), None);
+            self.set_banner(true, "Processing offline...", None);
         }
 
         std::thread::spawn(move || {
@@ -325,126 +326,104 @@ impl PdfToolkitApp {
         });
     }
 
-    fn poll_job(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.job_rx {
-            if let Ok(outcome) = rx.try_recv() {
-                let finished_tool = self.job_tool.unwrap_or(self.tool);
-                self.job_rx = None;
-                self.job_tool = None;
-                self.ram_mb = sys_util::current_ram_mb();
-                self.last_ram_check = Instant::now();
+    fn open_pdf(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.active_pdf_size = std::fs::metadata(&path).ok().map(|m| m.len());
+        self.active_pdf = Some(path.clone());
+        self.active_pdf_pages = None;
+        self.needs_initial_inspect = false;
 
-                match outcome {
-                    JobOutcome::Message {
-                        ok,
-                        text,
-                        output_path,
-                    } => {
-                        self.set_tool_status(finished_tool, ok, text, output_path);
-                    }
-                    JobOutcome::MetadataLoaded(target_tool, res) => match res {
-                        Ok(info) => {
-                            self.tool_pages.insert(target_tool, info.page_count);
-                            if target_tool == Tool::Metadata {
-                                self.meta_info = Some(info);
-                            }
-                            // Page count is already displayed inline in the file card — no noisy banner needed
-                            self.tool_status.remove(&target_tool);
-                        }
-                        Err(e) => {
-                            self.set_tool_status(target_tool, false, e, None);
-                        }
-                    },
-                    JobOutcome::TextExtracted(res) => match res {
-                        Ok(txt) => {
-                            let chars = txt.chars().count();
-                            self.extracted_text = txt;
-                            self.set_tool_status(
-                                finished_tool,
-                                true,
-                                format!("Extracted {} characters.", chars),
-                                None,
-                            );
-                        }
-                        Err(e) => {
-                            self.set_tool_status(finished_tool, false, e, None);
-                        }
-                    },
-                    JobOutcome::PageRendered(res) => match res {
-                        Ok(page) => {
-                            self.viewer_page = page.page_index;
-                            self.viewer_total_pages = page.total_pages;
-                            self.tool_pages
-                                .insert(Tool::View, page.total_pages as usize);
-                            self.viewer_page_input = (page.page_index + 1).to_string();
-                            self.viewer_page_dims = [page.page_pt_w, page.page_pt_h];
-                            let color_img = egui::ColorImage::from_rgba_unmultiplied(
-                                [page.width, page.height],
-                                &page.rgba,
-                            );
-                            // Replace texture handle directly so previous page GPU/RAM memory is freed
-                            self.viewer_texture = Some(ctx.load_texture(
-                                "pdf_viewer_page",
-                                color_img,
-                                egui::TextureOptions::LINEAR,
-                            ));
-                            self.tool_status.remove(&Tool::View);
-                            sys_util::trim_working_set();
-                            self.ram_mb = sys_util::current_ram_mb();
-                        }
-                        Err(e) => {
-                            self.set_tool_status(Tool::View, false, e, None);
-                        }
-                    },
-                }
-            }
+        // Reset per-PDF tool state cleanly
+        self.meta_info = None;
+        self.extracted_text.clear();
+        self.unlock_password.clear();
+        self.viewer_page = 0;
+        self.viewer_total_pages = 0;
+        self.viewer_page_input = "1".to_string();
+        self.viewer_password.clear();
+        self.viewer_texture = None;
+        self.viewer_page_dims = [0.0, 0.0];
+        self.viewer_needs_render = false;
+        self.banner = None;
+
+        // Move straight to the Options Hub so the user chooses what to do with this PDF
+        self.screen = Screen::ActionHub;
+
+        self.spawn_job(ctx, false, move || {
+            JobOutcome::MetadataLoaded(pdf_ops::inspect_pdf(&path))
+        });
+    }
+
+    fn close_pdf(&mut self, ctx: &egui::Context) {
+        if self.viewer_fullscreen {
+            self.viewer_fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+        self.active_pdf = None;
+        self.active_pdf_pages = None;
+        self.active_pdf_size = None;
+        self.meta_info = None;
+        self.extracted_text.clear();
+        self.unlock_password.clear();
+        self.viewer_texture = None;
+        self.viewer_total_pages = 0;
+        self.viewer_page = 0;
+        self.viewer_needs_render = false;
+        self.banner = None;
+        self.screen = Screen::Home;
+        sys_util::trim_working_set();
+        self.ram_mb = sys_util::current_ram_mb();
     }
 
-    fn current_input(&self) -> Option<&PathBuf> {
-        self.tool_inputs.get(&self.tool)
-    }
-
-    fn current_input_cloned(&self) -> Option<PathBuf> {
-        self.tool_inputs.get(&self.tool).cloned()
-    }
-
-    fn current_pages(&self) -> Option<usize> {
-        self.tool_pages.get(&self.tool).copied()
-    }
-
-    fn remove_current_input(&mut self) {
-        let tool = self.tool;
-        self.tool_inputs.remove(&tool);
-        self.tool_pages.remove(&tool);
+    fn enter_tool(&mut self, ctx: &egui::Context, tool: Tool) {
+        self.banner = None;
         match tool {
             Tool::View => {
-                self.viewer_page = 0;
-                self.viewer_total_pages = 0;
-                self.viewer_page_input = "1".to_string();
-                self.viewer_password.clear();
-                self.viewer_texture = None;
-                self.viewer_page_dims = [0.0, 0.0];
-                self.viewer_needs_render = false;
-                sys_util::trim_working_set();
-                self.ram_mb = sys_util::current_ram_mb();
+                self.viewer_needs_render = true;
+            }
+            Tool::Merge => {
+                if let Some(p) = self.active_pdf.clone() {
+                    if !self.merge_files.contains(&p) {
+                        self.merge_files.insert(0, p);
+                    }
+                }
             }
             Tool::Metadata => {
-                self.meta_info = None;
-            }
-            Tool::ExtractText => {
-                self.extracted_text.clear();
-            }
-            Tool::Unlock => {
-                self.unlock_password.clear();
+                if self.meta_info.is_none() {
+                    if let Some(p) = self.active_pdf.clone() {
+                        self.spawn_job(ctx, false, move || {
+                            JobOutcome::MetadataLoaded(pdf_ops::inspect_pdf(&p))
+                        });
+                    }
+                }
             }
             _ => {}
         }
-        self.tool_status.remove(&tool);
+        self.screen = Screen::ToolView(tool);
+    }
+
+    fn go_back(&mut self, ctx: &egui::Context) {
+        if self.viewer_fullscreen {
+            self.viewer_fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        // Free rendered page texture immediately when leaving View PDF
+        if self.viewer_texture.is_some() {
+            self.viewer_texture = None;
+            sys_util::trim_working_set();
+            self.ram_mb = sys_util::current_ram_mb();
+        }
+        self.viewer_needs_render = false;
+        self.banner = None;
+
+        if self.active_pdf.is_some() {
+            self.screen = Screen::ActionHub;
+        } else {
+            self.screen = Screen::Home;
+        }
     }
 
     fn request_viewer_render(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.tool_inputs.get(&Tool::View).cloned() else {
+        let Some(path) = self.active_pdf.clone() else {
             return;
         };
         if self.is_busy() {
@@ -458,8 +437,7 @@ impl PdfToolkitApp {
         } else {
             Some(self.viewer_password.clone())
         };
-        // Render at crisp fixed 960px width in an isolated helper process (~5 MB texture, 0 Direct2D RAM in main app)
-        self.spawn_job_for(ctx, Tool::View, false, move || {
+        self.spawn_job(ctx, false, move || {
             JobOutcome::PageRendered(pdf_viewer::render_pdf_page(
                 &path,
                 page_idx,
@@ -469,30 +447,67 @@ impl PdfToolkitApp {
         });
     }
 
-    fn set_single_input(&mut self, ctx: &egui::Context, path: PathBuf) {
-        let tool = self.tool;
-        self.tool_inputs.insert(tool, path.clone());
-        self.tool_pages.remove(&tool);
-        self.tool_status.remove(&tool);
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.job_rx {
+            if let Ok(outcome) = rx.try_recv() {
+                self.job_rx = None;
+                self.ram_mb = sys_util::current_ram_mb();
+                self.last_ram_check = Instant::now();
 
-        if tool == Tool::View {
-            self.viewer_page = 0;
-            self.viewer_total_pages = 0;
-            self.viewer_page_input = "1".to_string();
-            self.viewer_password.clear();
-            self.viewer_texture = None;
-            self.request_viewer_render(ctx);
-        } else {
-            if tool == Tool::Metadata {
-                self.meta_info = None;
-            } else if tool == Tool::ExtractText {
-                self.extracted_text.clear();
-            } else if tool == Tool::Unlock {
-                self.unlock_password.clear();
+                match outcome {
+                    JobOutcome::Message {
+                        ok,
+                        text,
+                        output_path,
+                    } => {
+                        self.set_banner(ok, text, output_path);
+                    }
+                    JobOutcome::MetadataLoaded(res) => match res {
+                        Ok(info) => {
+                            self.active_pdf_pages = Some(info.page_count);
+                            self.active_pdf_size = Some(info.file_size);
+                            self.meta_info = Some(info);
+                        }
+                        Err(e) => {
+                            self.set_banner(false, e, None);
+                        }
+                    },
+                    JobOutcome::TextExtracted(res) => match res {
+                        Ok(txt) => {
+                            let chars = txt.chars().count();
+                            self.extracted_text = txt;
+                            self.set_banner(true, format!("Extracted {} characters.", chars), None);
+                        }
+                        Err(e) => {
+                            self.set_banner(false, e, None);
+                        }
+                    },
+                    JobOutcome::PageRendered(res) => match res {
+                        Ok(page) => {
+                            self.viewer_page = page.page_index;
+                            self.viewer_total_pages = page.total_pages;
+                            self.active_pdf_pages = Some(page.total_pages as usize);
+                            self.viewer_page_input = (page.page_index + 1).to_string();
+                            self.viewer_page_dims = [page.page_pt_w, page.page_pt_h];
+                            let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                                [page.width, page.height],
+                                &page.rgba,
+                            );
+                            self.viewer_texture = Some(ctx.load_texture(
+                                "pdf_viewer_page",
+                                color_img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                            self.banner = None;
+                            sys_util::trim_working_set();
+                            self.ram_mb = sys_util::current_ram_mb();
+                        }
+                        Err(e) => {
+                            self.set_banner(false, e, None);
+                        }
+                    },
+                }
             }
-            self.spawn_job_for(ctx, tool, false, move || {
-                JobOutcome::MetadataLoaded(tool, pdf_ops::inspect_pdf(&path))
-            });
         }
     }
 
@@ -508,8 +523,8 @@ impl PdfToolkitApp {
             return;
         }
 
-        match self.tool {
-            Tool::Merge => {
+        match self.screen {
+            Screen::ToolView(Tool::Merge) => {
                 let mut added = 0;
                 for p in dropped {
                     if is_pdf(&p) {
@@ -518,17 +533,12 @@ impl PdfToolkitApp {
                     }
                 }
                 if added == 0 {
-                    self.set_tool_status(
-                        Tool::Merge,
-                        false,
-                        "Please drop .pdf files to merge.".to_string(),
-                        None,
-                    );
+                    self.set_banner(false, "Please drop .pdf files to merge.", None);
                 } else {
-                    self.tool_status.remove(&Tool::Merge);
+                    self.banner = None;
                 }
             }
-            Tool::ImagesToPdf => {
+            Screen::ToolView(Tool::ImagesToPdf) => {
                 let mut added = 0;
                 for p in dropped {
                     if is_image(&p) {
@@ -537,26 +547,16 @@ impl PdfToolkitApp {
                     }
                 }
                 if added == 0 {
-                    self.set_tool_status(
-                        Tool::ImagesToPdf,
-                        false,
-                        "Please drop PNG, JPG, or WebP images.".to_string(),
-                        None,
-                    );
+                    self.set_banner(false, "Please drop PNG, JPG, or WebP images.", None);
                 } else {
-                    self.tool_status.remove(&Tool::ImagesToPdf);
+                    self.banner = None;
                 }
             }
-            cur_tool => {
+            _ => {
                 if let Some(first_pdf) = dropped.into_iter().find(|p| is_pdf(p)) {
-                    self.set_single_input(ctx, first_pdf);
+                    self.open_pdf(ctx, first_pdf);
                 } else {
-                    self.set_tool_status(
-                        cur_tool,
-                        false,
-                        "Please drop a .pdf file here.".to_string(),
-                        None,
-                    );
+                    self.set_banner(false, "Please drop a .pdf file.", None);
                 }
             }
         }
@@ -568,23 +568,27 @@ impl eframe::App for PdfToolkitApp {
         self.poll_job(ctx);
         self.handle_dropped_files(ctx);
 
-        // Trigger deferred page render when entering View PDF or after startup CLI arg
-        if self.tool == Tool::View
+        // Initial metadata inspection when launched via CLI file argument
+        if self.needs_initial_inspect && !self.is_busy() {
+            self.needs_initial_inspect = false;
+            if let Some(path) = self.active_pdf.clone() {
+                self.spawn_job(ctx, false, move || {
+                    JobOutcome::MetadataLoaded(pdf_ops::inspect_pdf(&path))
+                });
+            }
+        }
+
+        // Trigger deferred viewer render when entering View PDF
+        if self.screen == Screen::ToolView(Tool::View)
             && self.viewer_needs_render
-            && self.tool_inputs.contains_key(&Tool::View)
+            && self.active_pdf.is_some()
             && !self.is_busy()
         {
             self.request_viewer_render(ctx);
         }
 
-        // Update RAM readout lazily (only when UI repaints and at least 2s passed)
-        if self.last_ram_check.elapsed() >= Duration::from_secs(2) {
-            self.ram_mb = sys_util::current_ram_mb();
-            self.last_ram_check = Instant::now();
-        }
-
         // Fullscreen shortcuts in View PDF (F11 toggles, Escape exits)
-        if self.tool == Tool::View {
+        if self.screen == Screen::ToolView(Tool::View) {
             let toggle_fs = ctx.input(|i| i.key_pressed(egui::Key::F11));
             let esc_fs = self.viewer_fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape));
             if toggle_fs {
@@ -599,91 +603,116 @@ impl eframe::App for PdfToolkitApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
 
+        if self.last_ram_check.elapsed() >= Duration::from_secs(2) {
+            self.ram_mb = sys_util::current_ram_mb();
+            self.last_ram_check = Instant::now();
+        }
+
         let pal = Palette::from_dark(self.dark_mode);
         apply_visuals(ctx, self.dark_mode, &pal);
 
-        let in_fullscreen_viewer = self.tool == Tool::View && self.viewer_fullscreen;
+        let in_fullscreen_viewer =
+            self.screen == Screen::ToolView(Tool::View) && self.viewer_fullscreen;
 
-        // Left Sidebar (hidden in View PDF fullscreen mode)
+        // Top Navigation Bar (hidden only in View PDF fullscreen mode)
         if !in_fullscreen_viewer {
-        egui::SidePanel::left("toolkit_sidebar")
-            .resizable(false)
-            .exact_width(228.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(pal.sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(12, 14)),
-            )
-            .show(ctx, |ui| {
-                ui.label(RichText::new("PDF Toolkit").strong().size(19.0).color(pal.text));
-                ui.label(
-                    RichText::new("100% Offline")
-                        .size(11.5)
-                        .color(pal.muted),
-                );
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                egui::ScrollArea::vertical()
-                    .max_height((ui.available_height() - 86.0).max(160.0))
-                    .show(ui, |ui| {
-                        for t in Tool::all() {
-                            let active = self.tool == t;
-                            let btn = egui::Button::new(
-                                RichText::new(t.label())
-                                    .size(13.5)
-                                    .strong()
-                                    .color(if active { pal.accent } else { pal.text }),
-                            )
-                            .fill(if active {
-                                pal.accent_soft
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(Vec2::new(ui.available_width(), 32.0));
-
-                            if ui.add(btn).clicked() {
-                                if self.tool == Tool::View && t != Tool::View {
-                                    // Free rendered page texture when leaving the viewer
-                                    self.viewer_texture = None;
-                                    self.viewer_needs_render =
-                                        self.tool_inputs.contains_key(&Tool::View);
-                                    sys_util::trim_working_set();
-                                    self.ram_mb = sys_util::current_ram_mb();
-                                }
-                                self.tool = t;
-                            }
-                            ui.add_space(2.0);
-                        }
-                    });
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            egui::TopBottomPanel::top("top_bar")
+                .frame(
+                    egui::Frame::NONE
+                        .fill(pal.header)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .inner_margin(Margin::symmetric(18, 10)),
+                )
+                .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        // Left: Back button (when inside a tool) + App Title
+                        if let Screen::ToolView(_) = self.screen {
+                            let back_lbl = if self.active_pdf.is_some() {
+                                "← Back to Options"
+                            } else {
+                                "← Back"
+                            };
+                            let back_btn = egui::Button::new(
+                                RichText::new(back_lbl).strong().color(pal.accent),
+                            )
+                            .fill(pal.accent_soft)
+                            .stroke(Stroke::new(1.0_f32, pal.accent))
+                            .corner_radius(CornerRadius::same(7));
+                            if ui.add_enabled(!self.is_busy(), back_btn).clicked() {
+                                self.go_back(ctx);
+                            }
+                            ui.add_space(10.0);
+                        }
+
                         ui.label(
-                            RichText::new(format!("RAM: {:.1} MB", self.ram_mb))
-                                .size(11.5)
-                                .monospace()
-                                .color(pal.muted),
+                            RichText::new("Offline PDF Toolkit")
+                                .strong()
+                                .size(16.5)
+                                .color(pal.text),
                         );
+
+                        // Active PDF pill (when a PDF is open)
+                        if let Some(pdf_path) = self.active_pdf.clone() {
+                            ui.add_space(12.0);
+                            let name = pdf_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("PDF");
+                            let meta_bits = match (self.active_pdf_pages, self.active_pdf_size) {
+                                (Some(pg), Some(sz)) => {
+                                    format!("{}  •  {} pages  •  {}", name, pg, format_bytes(sz))
+                                }
+                                (Some(pg), None) => format!("{}  •  {} pages", name, pg),
+                                (None, Some(sz)) => format!("{}  •  {}", name, format_bytes(sz)),
+                                _ => name.to_string(),
+                            };
+
+                            egui::Frame::NONE
+                                .fill(pal.card_hover)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::symmetric(10, 4))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(meta_bits).size(12.5).color(pal.text),
+                                        );
+                                        if ui
+                                            .add_enabled(
+                                                !self.is_busy(),
+                                                egui::Button::new(
+                                                    RichText::new("Close").size(11.5).color(pal.danger),
+                                                )
+                                                .small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.close_pdf(ctx);
+                                        }
+                                    });
+                                });
+                        }
+
+                        // Right: RAM readout + Theme toggle
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let lbl = if self.dark_mode { "Light" } else { "Dark" };
-                            if ui.small_button(lbl).clicked() {
+                            let theme_lbl = if self.dark_mode { "Light" } else { "Dark" };
+                            if ui.small_button(theme_lbl).clicked() {
                                 self.dark_mode = !self.dark_mode;
                                 sys_util::save_dark_mode(self.dark_mode);
                             }
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!("RAM: {:.1} MB", self.ram_mb))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(pal.muted),
+                            );
                         });
                     });
-                    ui.add_space(6.0);
-                    ui.separator();
                 });
-            });
         }
 
-        // Main Workspace Panel
+        // Main Central Workspace
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -691,31 +720,14 @@ impl eframe::App for PdfToolkitApp {
                     .inner_margin(if in_fullscreen_viewer {
                         Margin::symmetric(14, 10)
                     } else {
-                        Margin::symmetric(24, 20)
+                        Margin::symmetric(28, 22)
                     }),
             )
             .show(ctx, |ui| {
-                // Header (hidden in View PDF fullscreen mode to maximize reading space)
-                if !in_fullscreen_viewer {
-                    ui.label(
-                        RichText::new(self.tool.label())
-                            .strong()
-                            .size(22.0)
-                            .color(pal.text),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(self.tool.description())
-                            .size(13.0)
-                            .color(pal.muted),
-                    );
-                    ui.add_space(14.0);
-                }
-
-                // Per-tool Status / Result Banner (never leaks across tools)
-                if let Some(st) = self.tool_status.get(&self.tool).cloned() {
-                    let tool_busy = self.is_current_tool_busy();
-                    let banner_col = if tool_busy {
+                // Status / Result Banner
+                if let Some(st) = self.banner.clone() {
+                    let busy = self.is_busy();
+                    let banner_col = if busy {
                         pal.accent
                     } else if st.ok {
                         pal.success
@@ -735,14 +747,14 @@ impl eframe::App for PdfToolkitApp {
                         .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                if tool_busy {
+                                if busy {
                                     ui.spinner();
                                 }
                                 ui.label(RichText::new(&st.text).color(banner_col).size(13.0));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if !tool_busy && ui.small_button("×").clicked() {
+                                        if !busy && ui.small_button("×").clicked() {
                                             dismiss = true;
                                         }
                                         if let Some(out) = st.output_path.clone() {
@@ -755,41 +767,271 @@ impl eframe::App for PdfToolkitApp {
                             });
                         });
                     if dismiss {
-                        self.tool_status.remove(&self.tool);
+                        self.banner = None;
                     }
                     ui.add_space(12.0);
                 }
 
-                // Tool Body
-                if self.tool == Tool::View {
-                    self.ui_view_pdf(ctx, ui, &pal);
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("tool_scroll", self.tool))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| match self.tool {
-                            Tool::View => {}
-                            Tool::Merge => self.ui_merge(ctx, ui, &pal),
-                            Tool::Split => self.ui_split(ctx, ui, &pal),
-                            Tool::Rotate => self.ui_rotate(ctx, ui, &pal),
-                            Tool::DeleteReorder => self.ui_delete_reorder(ctx, ui, &pal),
-                            Tool::Compress => self.ui_compress(ctx, ui, &pal),
-                            Tool::Watermark => self.ui_watermark(ctx, ui, &pal),
-                            Tool::PageNumbers => self.ui_page_numbers(ctx, ui, &pal),
-                            Tool::ExtractText => self.ui_extract_text(ctx, ui, &pal),
-                            Tool::ImagesToPdf => self.ui_images_to_pdf(ctx, ui, &pal),
-                            Tool::Metadata => self.ui_metadata(ctx, ui, &pal),
-                            Tool::Unlock => self.ui_unlock(ctx, ui, &pal),
-                        });
+                match self.screen {
+                    Screen::Home => self.ui_home(ctx, ui, &pal),
+                    Screen::ActionHub => self.ui_action_hub(ctx, ui, &pal),
+                    Screen::ToolView(tool) => {
+                        if tool == Tool::View {
+                            self.ui_view_pdf(ctx, ui, &pal);
+                        } else {
+                            ui.label(
+                                RichText::new(tool.label())
+                                    .strong()
+                                    .size(21.0)
+                                    .color(pal.text),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(tool.short_desc())
+                                    .size(13.0)
+                                    .color(pal.muted),
+                            );
+                            ui.add_space(14.0);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt(("tool_scroll", tool))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| match tool {
+                                    Tool::View => {}
+                                    Tool::Split => self.ui_split(ctx, ui, &pal),
+                                    Tool::Rotate => self.ui_rotate(ctx, ui, &pal),
+                                    Tool::DeleteReorder => self.ui_delete_reorder(ctx, ui, &pal),
+                                    Tool::Compress => self.ui_compress(ctx, ui, &pal),
+                                    Tool::Watermark => self.ui_watermark(ctx, ui, &pal),
+                                    Tool::PageNumbers => self.ui_page_numbers(ctx, ui, &pal),
+                                    Tool::ExtractText => self.ui_extract_text(ctx, ui, &pal),
+                                    Tool::Metadata => self.ui_metadata(ctx, ui, &pal),
+                                    Tool::Unlock => self.ui_unlock(ctx, ui, &pal),
+                                    Tool::Merge => self.ui_merge(ctx, ui, &pal),
+                                    Tool::ImagesToPdf => self.ui_images_to_pdf(ctx, ui, &pal),
+                                });
+                        }
+                    }
                 }
             });
     }
 }
 
 impl PdfToolkitApp {
+    /// Screen 1: Clean landing page — Open a PDF first, then options appear.
+    fn ui_home(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
+        let avail_h = ui.available_height();
+        let top_space = ((avail_h - 360.0) * 0.35).max(16.0);
+        ui.add_space(top_space);
+
+        ui.vertical_centered(|ui| {
+            let box_w = ui.available_width().min(560.0);
+
+            egui::Frame::NONE
+                .fill(pal.card)
+                .stroke(Stroke::new(1.5_f32, pal.border))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(32, 34))
+                .show(ui, |ui| {
+                    ui.set_width(box_w - 64.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Open a PDF to get started")
+                                .strong()
+                                .size(24.0)
+                                .color(pal.text),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Select or drag & drop a PDF file — all tools will appear once your PDF is open.",
+                            )
+                            .size(13.5)
+                            .color(pal.muted),
+                        );
+                        ui.add_space(22.0);
+
+                        if primary_button(ui, pal, "Open PDF File...", !self.is_busy()) {
+                            if let Some(p) = rfd::FileDialog::new()
+                                .add_filter("PDF Documents", &["pdf"])
+                                .pick_file()
+                            {
+                                self.open_pdf(ctx, p);
+                            }
+                        }
+                    });
+                });
+
+            ui.add_space(22.0);
+            ui.label(
+                RichText::new("Or start without opening a single PDF:")
+                    .size(12.5)
+                    .color(pal.muted),
+            );
+            ui.add_space(10.0);
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(box_w, 40.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let half = (box_w - 12.0) * 0.5;
+                    let merge_btn = egui::Button::new(
+                        RichText::new("Merge Multiple PDFs").strong().color(pal.text),
+                    )
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(half, 38.0));
+                    if ui.add(merge_btn).clicked() {
+                        self.merge_files.clear();
+                        self.enter_tool(ctx, Tool::Merge);
+                    }
+
+                    ui.add_space(12.0);
+
+                    let img_btn = egui::Button::new(
+                        RichText::new("Images to PDF").strong().color(pal.text),
+                    )
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(half, 38.0));
+                    if ui.add(img_btn).clicked() {
+                        self.enter_tool(ctx, Tool::ImagesToPdf);
+                    }
+                },
+            );
+        });
+    }
+
+    /// Screen 2: Options Hub — shown after a PDF is opened, and returned to on Back.
+    fn ui_action_hub(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("What would you like to do with this PDF?")
+                        .strong()
+                        .size(21.0)
+                        .color(pal.text),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Choose an action below. You can press Back anytime to return to these options.")
+                        .size(13.0)
+                        .color(pal.muted),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(!self.is_busy(), egui::Button::new("Open Another PDF..."))
+                    .clicked()
+                {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("PDF Documents", &["pdf"])
+                        .pick_file()
+                    {
+                        self.open_pdf(ctx, p);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(16.0);
+
+        let avail_w = ui.available_width();
+        let cols: usize = if avail_w >= 860.0 {
+            3
+        } else if avail_w >= 540.0 {
+            2
+        } else {
+            1
+        };
+        let gap = 12.0;
+        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(200.0);
+        let card_h = 84.0;
+
+        let mut chosen_tool: Option<Tool> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("action_hub_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("action_hub_grid")
+                    .spacing([gap, gap])
+                    .show(ui, |ui| {
+                        for (idx, tool) in Tool::pdf_actions().into_iter().enumerate() {
+                            let is_primary = tool == Tool::View;
+                            let resp = ui.allocate_ui_with_layout(
+                                Vec2::new(card_w, card_h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    let rect = ui.max_rect();
+                                    let interact = ui.interact(
+                                        rect,
+                                        ui.id().with(("action_card", tool)),
+                                        egui::Sense::click(),
+                                    );
+                                    let hovered = interact.hovered();
+                                    let fill = if hovered {
+                                        pal.card_hover
+                                    } else if is_primary {
+                                        pal.accent_soft
+                                    } else {
+                                        pal.card
+                                    };
+                                    let border = if hovered || is_primary {
+                                        pal.accent
+                                    } else {
+                                        pal.border
+                                    };
+
+                                    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(10),
+                                        Stroke::new(if hovered || is_primary { 1.3_f32 } else { 1.0_f32 }, border),
+                                        egui::StrokeKind::Inside,
+                                    );
+
+                                    let inner = rect.shrink2(Vec2::new(14.0, 12.0));
+                                    ui.allocate_new_ui(
+                                        egui::UiBuilder::new().max_rect(inner),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(tool.label())
+                                                    .strong()
+                                                    .size(14.5)
+                                                    .color(if is_primary { pal.accent } else { pal.text }),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(tool.short_desc())
+                                                    .size(12.0)
+                                                    .color(pal.muted),
+                                            );
+                                        },
+                                    );
+
+                                    if interact.clicked() {
+                                        chosen_tool = Some(tool);
+                                    }
+                                },
+                            );
+                            let _ = resp;
+                            if (idx + 1) % cols == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+            });
+
+        if let Some(t) = chosen_tool {
+            self.enter_tool(ctx, t);
+        }
+    }
+
     fn ui_view_pdf(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        // Keyboard navigation (Left/Right/PageUp/PageDown) when no text field has focus
-        if self.current_input().is_some()
+        if self.active_pdf.is_some()
             && self.viewer_total_pages > 0
             && !self.is_busy()
             && !ctx.wants_keyboard_input()
@@ -809,7 +1051,7 @@ impl PdfToolkitApp {
             }
         }
 
-        // Viewer Toolbar Card
+        // Viewer Toolbar
         egui::Frame::NONE
             .fill(pal.card)
             .stroke(Stroke::new(1.0_f32, pal.border))
@@ -817,44 +1059,7 @@ impl PdfToolkitApp {
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(!self.is_busy(), egui::Button::new("Open PDF..."))
-                        .clicked()
-                    {
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("PDF Documents", &["pdf"])
-                            .pick_file()
-                        {
-                            self.set_single_input(ctx, p);
-                        }
-                    }
-
-                    let mut remove_clicked = false;
-                    if let Some(p) = self.current_input() {
-                        let name = p
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("PDF");
-                        ui.label(RichText::new(name).strong().color(pal.text));
-                        if ui
-                            .add_enabled(!self.is_busy(), egui::Button::new("Remove").small())
-                            .clicked()
-                        {
-                            remove_clicked = true;
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new("Open or drag & drop a PDF to view it here")
-                                .color(pal.muted),
-                        );
-                    }
-                    if remove_clicked {
-                        self.remove_current_input();
-                    }
-
                     if self.viewer_total_pages > 0 {
-                        ui.separator();
-
                         let can_prev = self.viewer_page > 0 && !self.is_busy();
                         let can_next =
                             self.viewer_page + 1 < self.viewer_total_pages && !self.is_busy();
@@ -948,10 +1153,9 @@ impl PdfToolkitApp {
                     });
                 });
 
-                // Optional password prompt if opening an encrypted PDF failed in View PDF
                 let needs_pwd = self
-                    .tool_status
-                    .get(&Tool::View)
+                    .banner
+                    .as_ref()
                     .map(|s| !s.ok && s.text.to_lowercase().contains("password"))
                     .unwrap_or(false);
                 if needs_pwd {
@@ -974,7 +1178,7 @@ impl PdfToolkitApp {
 
         ui.add_space(10.0);
 
-        // Page Viewport Canvas
+        // Page Canvas
         let canvas_h = ui.available_height().max(260.0);
         egui::Frame::NONE
             .fill(if self.dark_mode {
@@ -998,8 +1202,6 @@ impl PdfToolkitApp {
                         Vec2::new(pt_w * self.viewer_zoom, pt_h * self.viewer_zoom)
                     };
 
-                    // Center horizontally ONLY when the page is narrower than the viewport;
-                    // when wider, anchor at left=0 so horizontal scrolling reaches both edges cleanly.
                     let left_pad = ((avail_w - display_size.x) * 0.5).max(0.0);
 
                     egui::ScrollArea::both()
@@ -1028,83 +1230,12 @@ impl PdfToolkitApp {
                             ui.label(RichText::new("Rendering page...").color(pal.muted));
                         });
                     });
-                } else {
-                    ui.centered_and_justified(|ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(40.0);
-                            ui.label(
-                                RichText::new("No PDF Open")
-                                    .strong()
-                                    .size(16.0)
-                                    .color(pal.text),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(
-                                    "Click 'Open PDF...' above or drag & drop any PDF file onto this window.",
-                                )
-                                .color(pal.muted),
-                            );
-                        });
-                    });
                 }
             });
-    }
-
-    fn ui_single_input_card(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        let mut remove_clicked = false;
-        section_card(ui, pal, "1. Select PDF File", |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.is_busy(), egui::Button::new("Browse PDF..."))
-                    .clicked()
-                {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("PDF Documents", &["pdf"])
-                        .pick_file()
-                    {
-                        self.set_single_input(ctx, p);
-                    }
-                }
-                ui.add_space(8.0);
-                if let Some(p) = self.current_input() {
-                    let name = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Selected PDF");
-                    let pages_txt = self
-                        .current_pages()
-                        .map(|n| format!("  ({} pages)", n))
-                        .unwrap_or_default();
-                    ui.label(
-                        RichText::new(format!("{}{}", name, pages_txt))
-                            .strong()
-                            .color(pal.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(!self.is_busy(), egui::Button::new("Remove").small())
-                            .clicked()
-                        {
-                            remove_clicked = true;
-                        }
-                    });
-                } else {
-                    ui.label(
-                        RichText::new("No file selected — click Browse or drag & drop a PDF here.")
-                            .color(pal.muted),
-                    );
-                }
-            });
-        });
-        if remove_clicked {
-            self.remove_current_input();
-        }
-        ui.add_space(12.0);
     }
 
     fn ui_merge(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        section_card(ui, pal, "1. Add & Order PDF Files", |ui| {
+        section_card(ui, pal, "PDF Files to Merge", |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.is_busy(), egui::Button::new("+ Add PDFs..."))
@@ -1119,10 +1250,10 @@ impl PdfToolkitApp {
                 }
                 if !self.merge_files.is_empty() && ui.button("Clear List").clicked() {
                     self.merge_files.clear();
-                    self.tool_status.remove(&Tool::Merge);
+                    self.banner = None;
                 }
                 ui.label(
-                    RichText::new("Tip: You can also drag & drop PDFs onto this window.")
+                    RichText::new("Tip: Drag & drop PDFs onto this window to add them.")
                         .size(12.0)
                         .color(pal.muted),
                 );
@@ -1140,11 +1271,7 @@ impl PdfToolkitApp {
 
                 for (i, path) in self.merge_files.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{}.", i + 1))
-                                .monospace()
-                                .color(pal.muted),
-                        );
+                        ui.label(RichText::new(format!("{}.", i + 1)).monospace().color(pal.muted));
                         let name = path
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -1190,7 +1317,7 @@ impl PdfToolkitApp {
                 .save_file()
             {
                 let inputs = self.merge_files.clone();
-                self.spawn_job(ctx, move || match pdf_ops::merge_pdfs(&inputs, &out) {
+                self.spawn_job(ctx, true, move || match pdf_ops::merge_pdfs(&inputs, &out) {
                     Ok(msg) => JobOutcome::Message {
                         ok: true,
                         text: msg,
@@ -1207,9 +1334,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_split(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Split Options", |ui| {
+        section_card(ui, pal, "Split Options", |ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(
                     &mut self.split_mode_all,
@@ -1238,17 +1363,17 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.is_busy();
+        let ready = self.active_pdf.is_some() && !self.is_busy();
         let btn_lbl = if self.split_mode_all {
             "Choose Output Folder & Split All..."
         } else {
             "Extract & Save PDF..."
         };
         if primary_button(ui, pal, btn_lbl, ready) {
-            let input = self.current_input_cloned().unwrap();
+            let input = self.active_pdf.clone().unwrap();
             if self.split_mode_all {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    self.spawn_job(ctx, move || match pdf_ops::split_all_pages(&input, &dir) {
+                    self.spawn_job(ctx, true, move || match pdf_ops::split_all_pages(&input, &dir) {
                         Ok(msg) => JobOutcome::Message {
                             ok: true,
                             text: msg,
@@ -1267,7 +1392,7 @@ impl PdfToolkitApp {
                 .save_file()
             {
                 let ranges = self.split_ranges.clone();
-                self.spawn_job(ctx, move || {
+                self.spawn_job(ctx, true, move || {
                     match pdf_ops::extract_pages(&input, &out, &ranges) {
                         Ok(msg) => JobOutcome::Message {
                             ok: true,
@@ -1286,9 +1411,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_rotate(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Rotation Settings", |ui| {
+        section_card(ui, pal, "Rotation Settings", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Rotate clockwise by:");
                 ui.radio_value(&mut self.rotate_degrees, 90, "90°");
@@ -1307,17 +1430,17 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.is_busy();
+        let ready = self.active_pdf.is_some() && !self.is_busy();
         if primary_button(ui, pal, "Rotate & Save PDF...", ready) {
             if let Some(out) = rfd::FileDialog::new()
                 .set_file_name("rotated.pdf")
                 .add_filter("PDF Document", &["pdf"])
                 .save_file()
             {
-                let input = self.current_input_cloned().unwrap();
+                let input = self.active_pdf.clone().unwrap();
                 let ranges = self.rotate_ranges.clone();
                 let deg = self.rotate_degrees;
-                self.spawn_job(ctx, move || {
+                self.spawn_job(ctx, true, move || {
                     match pdf_ops::rotate_pages(&input, &out, &ranges, deg) {
                         Ok(msg) => JobOutcome::Message {
                             ok: true,
@@ -1336,9 +1459,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_delete_reorder(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Page Operation", |ui| {
+        section_card(ui, pal, "Page Operation", |ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.delete_mode, true, "Delete specific pages");
                 ui.add_space(12.0);
@@ -1368,7 +1489,7 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.is_busy();
+        let ready = self.active_pdf.is_some() && !self.is_busy();
         let lbl = if self.delete_mode {
             "Delete Pages & Save..."
         } else {
@@ -1380,11 +1501,11 @@ impl PdfToolkitApp {
                 .add_filter("PDF Document", &["pdf"])
                 .save_file()
             {
-                let input = self.current_input_cloned().unwrap();
+                let input = self.active_pdf.clone().unwrap();
                 let is_del = self.delete_mode;
                 let del_spec = self.delete_ranges.clone();
                 let ord_spec = self.reorder_spec.clone();
-                self.spawn_job(ctx, move || {
+                self.spawn_job(ctx, true, move || {
                     let res = if is_del {
                         pdf_ops::delete_pages(&input, &out, &del_spec)
                     } else {
@@ -1408,9 +1529,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_compress(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Optimization Options", |ui| {
+        section_card(ui, pal, "Optimization Options", |ui| {
             ui.checkbox(
                 &mut self.compress_strip_meta,
                 "Also strip document metadata (Title, Author, Creator) for privacy & smaller size",
@@ -1426,16 +1545,16 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.is_busy();
+        let ready = self.active_pdf.is_some() && !self.is_busy();
         if primary_button(ui, pal, "Compress & Save PDF...", ready) {
             if let Some(out) = rfd::FileDialog::new()
                 .set_file_name("optimized.pdf")
                 .add_filter("PDF Document", &["pdf"])
                 .save_file()
             {
-                let input = self.current_input_cloned().unwrap();
+                let input = self.active_pdf.clone().unwrap();
                 let strip = self.compress_strip_meta;
-                self.spawn_job(ctx, move || {
+                self.spawn_job(ctx, true, move || {
                     match pdf_ops::compress_pdf(&input, &out, strip) {
                         Ok((_, _, msg)) => JobOutcome::Message {
                             ok: true,
@@ -1454,9 +1573,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_watermark(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Watermark Style", |ui| {
+        section_card(ui, pal, "Watermark Style", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Text:");
                 ui.add(
@@ -1477,7 +1594,7 @@ impl PdfToolkitApp {
                 ui.add(egui::Slider::new(&mut self.wm_font_size, 14.0..=96.0).suffix(" pt"));
                 ui.add_space(16.0);
                 ui.label("Opacity:");
-                ui.add(egui::Slider::new(&mut self.wm_shade, 0.10..=0.85));
+                ui.add(egui::Slider::new(&mut self.wm_opacity, 0.10..=0.85));
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -1491,21 +1608,22 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.wm_text.trim().is_empty() && !self.is_busy();
+        let ready =
+            self.active_pdf.is_some() && !self.wm_text.trim().is_empty() && !self.is_busy();
         if primary_button(ui, pal, "Apply Watermark & Save...", ready) {
             if let Some(out) = rfd::FileDialog::new()
                 .set_file_name("watermarked.pdf")
                 .add_filter("PDF Document", &["pdf"])
                 .save_file()
             {
-                let input = self.current_input_cloned().unwrap();
+                let input = self.active_pdf.clone().unwrap();
                 let text = self.wm_text.clone();
                 let fs = self.wm_font_size;
                 let diag = self.wm_diagonal;
-                let shade = self.wm_shade;
+                let op = self.wm_opacity;
                 let ranges = self.wm_ranges.clone();
-                self.spawn_job(ctx, move || {
-                    match pdf_ops::add_watermark(&input, &out, &text, fs, diag, shade, &ranges) {
+                self.spawn_job(ctx, true, move || {
+                    match pdf_ops::add_watermark(&input, &out, &text, fs, diag, op, &ranges) {
                         Ok(msg) => JobOutcome::Message {
                             ok: true,
                             text: msg,
@@ -1523,9 +1641,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_page_numbers(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Page Number Settings", |ui| {
+        section_card(ui, pal, "Page Number Settings", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Position:");
                 egui::ComboBox::from_id_salt("pn_pos")
@@ -1565,19 +1681,19 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.is_busy();
+        let ready = self.active_pdf.is_some() && !self.is_busy();
         if primary_button(ui, pal, "Add Page Numbers & Save...", ready) {
             if let Some(out) = rfd::FileDialog::new()
                 .set_file_name("numbered.pdf")
                 .add_filter("PDF Document", &["pdf"])
                 .save_file()
             {
-                let input = self.current_input_cloned().unwrap();
+                let input = self.active_pdf.clone().unwrap();
                 let pos = self.pn_pos;
                 let fmt = self.pn_fmt;
                 let start = self.pn_start;
                 let fs = self.pn_font_size;
-                self.spawn_job(ctx, move || {
+                self.spawn_job(ctx, true, move || {
                     match pdf_ops::add_page_numbers(&input, &out, pos, fmt, start, fs) {
                         Ok(msg) => JobOutcome::Message {
                             ok: true,
@@ -1596,9 +1712,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_extract_text(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Extract Text", |ui| {
+        section_card(ui, pal, "Extract Text", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Pages:");
                 ui.add(
@@ -1606,11 +1720,11 @@ impl PdfToolkitApp {
                         .hint_text("all or e.g. 1-3")
                         .desired_width(180.0),
                 );
-                let ready = self.current_input().is_some() && !self.is_busy();
+                let ready = self.active_pdf.is_some() && !self.is_busy();
                 if primary_button(ui, pal, "Extract Text", ready) {
-                    let input = self.current_input_cloned().unwrap();
+                    let input = self.active_pdf.clone().unwrap();
                     let ranges = self.text_ranges.clone();
-                    self.spawn_job(ctx, move || {
+                    self.spawn_job(ctx, true, move || {
                         JobOutcome::TextExtracted(pdf_ops::extract_text(&input, &ranges))
                     });
                 }
@@ -1618,12 +1732,7 @@ impl PdfToolkitApp {
                 if !self.extracted_text.is_empty() {
                     if ui.button("Copy").clicked() {
                         ctx.copy_text(self.extracted_text.clone());
-                        self.set_tool_status(
-                            Tool::ExtractText,
-                            true,
-                            "Copied extracted text to clipboard.".to_string(),
-                            None,
-                        );
+                        self.set_banner(true, "Copied extracted text to clipboard.", None);
                     }
                     if ui.button("Save .txt...").clicked() {
                         if let Some(out) = rfd::FileDialog::new()
@@ -1632,22 +1741,16 @@ impl PdfToolkitApp {
                             .save_file()
                         {
                             match std::fs::write(&out, &self.extracted_text) {
-                                Ok(_) => {
-                                    self.set_tool_status(
-                                        Tool::ExtractText,
-                                        true,
-                                        format!("Saved text to {}", out.display()),
-                                        Some(out),
-                                    );
-                                }
-                                Err(e) => {
-                                    self.set_tool_status(
-                                        Tool::ExtractText,
-                                        false,
-                                        format!("Failed to save: {}", e),
-                                        None,
-                                    );
-                                }
+                                Ok(_) => self.set_banner(
+                                    true,
+                                    format!("Saved text to {}", out.display()),
+                                    Some(out),
+                                ),
+                                Err(e) => self.set_banner(
+                                    false,
+                                    format!("Failed to save: {}", e),
+                                    None,
+                                ),
                             }
                         }
                     }
@@ -1657,12 +1760,12 @@ impl PdfToolkitApp {
             if !self.extracted_text.is_empty() {
                 ui.add_space(10.0);
                 egui::ScrollArea::vertical()
-                    .max_height(300.0)
+                    .max_height(320.0)
                     .show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut self.extracted_text)
                                 .desired_width(f32::INFINITY)
-                                .desired_rows(14)
+                                .desired_rows(15)
                                 .font(egui::TextStyle::Monospace),
                         );
                     });
@@ -1671,7 +1774,7 @@ impl PdfToolkitApp {
     }
 
     fn ui_images_to_pdf(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        section_card(ui, pal, "1. Select Images (PNG, JPG, WebP)", |ui| {
+        section_card(ui, pal, "Select Images (PNG, JPG, WebP)", |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.is_busy(), egui::Button::new("+ Add Images..."))
@@ -1686,7 +1789,7 @@ impl PdfToolkitApp {
                 }
                 if !self.image_files.is_empty() && ui.button("Clear List").clicked() {
                     self.image_files.clear();
-                    self.tool_status.remove(&Tool::ImagesToPdf);
+                    self.banner = None;
                 }
                 ui.checkbox(&mut self.images_fit_a4, "Fit each image onto A4 page");
             });
@@ -1728,7 +1831,7 @@ impl PdfToolkitApp {
             {
                 let imgs = self.image_files.clone();
                 let fit = self.images_fit_a4;
-                self.spawn_job(ctx, move || match pdf_ops::images_to_pdf(&imgs, &out, fit) {
+                self.spawn_job(ctx, true, move || match pdf_ops::images_to_pdf(&imgs, &out, fit) {
                     Ok(msg) => JobOutcome::Message {
                         ok: true,
                         text: msg,
@@ -1745,11 +1848,8 @@ impl PdfToolkitApp {
     }
 
     fn ui_metadata(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        if self.current_input().is_some() {
-            if let Some(meta) = &mut self.meta_info {
-            section_card(ui, pal, "2. Document Properties & Metadata", |ui| {
+        if let Some(meta) = &mut self.meta_info {
+            section_card(ui, pal, "Document Properties & Metadata", |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Pages:").color(pal.muted));
                     ui.label(RichText::new(meta.page_count.to_string()).strong());
@@ -1797,7 +1897,7 @@ impl PdfToolkitApp {
 
             ui.add_space(12.0);
             let meta_clone = self.meta_info.clone().unwrap();
-            let ready = self.current_input().is_some() && !self.is_busy();
+            let ready = self.active_pdf.is_some() && !self.is_busy();
             ui.horizontal(|ui| {
                 if primary_button(ui, pal, "Save Updated Metadata...", ready) {
                     if let Some(out) = rfd::FileDialog::new()
@@ -1805,8 +1905,8 @@ impl PdfToolkitApp {
                         .add_filter("PDF Document", &["pdf"])
                         .save_file()
                     {
-                        let input = self.current_input_cloned().unwrap();
-                        self.spawn_job(ctx, move || {
+                        let input = self.active_pdf.clone().unwrap();
+                        self.spawn_job(ctx, true, move || {
                             match pdf_ops::update_metadata(&input, &out, &meta_clone, false) {
                                 Ok(msg) => JobOutcome::Message {
                                     ok: true,
@@ -1832,9 +1932,9 @@ impl PdfToolkitApp {
                         .add_filter("PDF Document", &["pdf"])
                         .save_file()
                     {
-                        let input = self.current_input_cloned().unwrap();
+                        let input = self.active_pdf.clone().unwrap();
                         let meta_empty = PdfMetadataInfo::default();
-                        self.spawn_job(ctx, move || {
+                        self.spawn_job(ctx, true, move || {
                             match pdf_ops::update_metadata(&input, &out, &meta_empty, true) {
                                 Ok(msg) => JobOutcome::Message {
                                     ok: true,
@@ -1851,14 +1951,16 @@ impl PdfToolkitApp {
                     }
                 }
             });
-            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Loading PDF metadata...").color(pal.muted));
+            });
         }
     }
 
     fn ui_unlock(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
-        self.ui_single_input_card(ctx, ui, pal);
-
-        section_card(ui, pal, "2. Enter Password", |ui| {
+        section_card(ui, pal, "Enter Password", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Password:");
                 ui.add(
@@ -1870,16 +1972,16 @@ impl PdfToolkitApp {
         });
 
         ui.add_space(12.0);
-        let ready = self.current_input().is_some() && !self.is_busy();
+        let ready = self.active_pdf.is_some() && !self.is_busy();
         if primary_button(ui, pal, "Unlock & Save PDF...", ready) {
             if let Some(out) = rfd::FileDialog::new()
                 .set_file_name("unlocked.pdf")
                 .add_filter("PDF Document", &["pdf"])
                 .save_file()
             {
-                let input = self.current_input_cloned().unwrap();
+                let input = self.active_pdf.clone().unwrap();
                 let pwd = self.unlock_password.clone();
-                self.spawn_job(ctx, move || match pdf_ops::unlock_pdf(&input, &out, &pwd) {
+                self.spawn_job(ctx, true, move || match pdf_ops::unlock_pdf(&input, &out, &pwd) {
                     Ok(msg) => JobOutcome::Message {
                         ok: true,
                         text: msg,
@@ -1928,7 +2030,7 @@ fn primary_button(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) 
         if enabled { pal.accent } else { pal.border },
     ))
     .corner_radius(CornerRadius::same(8))
-    .min_size(Vec2::new(150.0, 34.0));
+    .min_size(Vec2::new(165.0, 36.0));
 
     ui.add_enabled(enabled, btn).clicked()
 }
@@ -1980,8 +2082,6 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
-    // Internal short-lived helper mode: renders 1 PDF page and exits immediately so
-    // Windows' WinRT/Direct2D PDF engine never bloats the main GUI process RAM.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.get(1).and_then(|s| s.to_str()) == Some("--render-page") {
         match pdf_viewer::run_render_helper_cli(&args[2..]) {
@@ -1996,7 +2096,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Offline PDF Toolkit")
         .with_inner_size([980.0, 660.0])
-        .with_min_inner_size([760.0, 520.0]);
+        .with_min_inner_size([740.0, 520.0]);
 
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
