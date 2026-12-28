@@ -195,8 +195,7 @@ pub fn update_metadata(
     if strip_all {
         doc.trailer.remove(b"Info");
         doc.prune_objects();
-        doc.save(output)
-            .map_err(|e| format!("Failed to save PDF: {}", e))?;
+        save_document_atomic(&mut doc, output)?;
         return Ok(format!(
             "Stripped all metadata and saved to {}",
             output.display()
@@ -220,8 +219,7 @@ pub fn update_metadata(
         set_or_remove_str(dict, "Producer", &meta.producer);
     }
 
-    doc.save(output)
-        .map_err(|e| format!("Failed to save PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
     Ok(format!("Updated metadata and saved to {}", output.display()))
 }
 
@@ -329,9 +327,7 @@ pub fn merge_pdfs(inputs: &[PathBuf], output: &Path) -> Result<String, String> {
     combined.max_id = max_id;
     combined.renumber_objects();
     combined.compress();
-    combined
-        .save(output)
-        .map_err(|e| format!("Failed to save merged PDF: {}", e))?;
+    save_document_atomic(&mut combined, output)?;
 
     Ok(format!(
         "Merged {} files ({} pages) into {}",
@@ -357,8 +353,7 @@ pub fn extract_pages(input: &Path, output: &Path, range_spec: &str) -> Result<St
     doc.prune_objects();
     doc.renumber_objects();
     doc.compress();
-    doc.save(output)
-        .map_err(|e| format!("Failed to save extracted PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Extracted {} page(s) to {}",
@@ -368,9 +363,9 @@ pub fn extract_pages(input: &Path, output: &Path, range_spec: &str) -> Result<St
 }
 
 pub fn split_all_pages(input: &Path, output_dir: &Path) -> Result<String, String> {
-    let probe = Document::load(input).map_err(|e| format!("Failed to load PDF: {}", e))?;
-    let total = probe.get_pages().len() as u32;
-    drop(probe);
+    // Load once and clone per page instead of re-reading and re-parsing from disk N times
+    let source = Document::load(input).map_err(|e| format!("Failed to load PDF: {}", e))?;
+    let total = source.get_pages().len() as u32;
 
     if total == 0 {
         return Err("PDF has no pages.".to_string());
@@ -382,7 +377,7 @@ pub fn split_all_pages(input: &Path, output_dir: &Path) -> Result<String, String
         .unwrap_or("document");
 
     for page_num in 1..=total {
-        let mut doc = Document::load(input).map_err(|e| format!("Failed to load PDF: {}", e))?;
+        let mut doc = source.clone();
         let to_delete: Vec<u32> = (1..=total).filter(|&p| p != page_num).collect();
         if !to_delete.is_empty() {
             doc.delete_pages(&to_delete);
@@ -390,9 +385,8 @@ pub fn split_all_pages(input: &Path, output_dir: &Path) -> Result<String, String
         doc.prune_objects();
         doc.renumber_objects();
         let out_path = output_dir.join(format!("{}_page_{:03}.pdf", stem, page_num));
-        doc.save(&out_path)
+        save_document_atomic(&mut doc, &out_path)
             .map_err(|e| format!("Failed to save page {}: {}", page_num, e))?;
-        // Each page doc is dropped immediately to keep RAM flat
     }
 
     Ok(format!(
@@ -430,8 +424,7 @@ pub fn rotate_pages(
         }
     }
 
-    doc.save(output)
-        .map_err(|e| format!("Failed to save rotated PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Rotated {} page(s) by {}° and saved to {}",
@@ -456,8 +449,7 @@ pub fn delete_pages(input: &Path, output: &Path, range_spec: &str) -> Result<Str
     doc.delete_pages(&to_delete);
     doc.prune_objects();
     doc.renumber_objects();
-    doc.save(output)
-        .map_err(|e| format!("Failed to save PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Deleted {} page(s). Remaining: {} page(s) saved to {}",
@@ -493,6 +485,8 @@ pub fn reorder_pages(input: &Path, output: &Path, order_spec: &str) -> Result<St
     for page_num in &order {
         if let Some(&orig_id) = pages.get(page_num) {
             if let Ok(mut page_obj) = doc.get_object(orig_id).cloned() {
+                // Materialize inherited MediaBox / Resources / Rotate before reparenting
+                materialize_inherited_page_attrs(&doc, orig_id, &mut page_obj);
                 if let Ok(d) = page_obj.as_dict_mut() {
                     d.set("Parent", Object::Reference(pages_root_id));
                 }
@@ -510,8 +504,7 @@ pub fn reorder_pages(input: &Path, output: &Path, order_spec: &str) -> Result<St
     doc.prune_objects();
     doc.renumber_objects();
     doc.compress();
-    doc.save(output)
-        .map_err(|e| format!("Failed to save reordered PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Reordered {} page(s) and saved to {}",
@@ -536,8 +529,7 @@ pub fn compress_pdf(
     doc.delete_zero_length_streams();
     doc.renumber_objects();
     doc.compress();
-    doc.save(output)
-        .map_err(|e| format!("Failed to save compressed PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     let after = fs::metadata(output).map(|m| m.len()).unwrap_or(0);
     let pct = if before > 0 {
@@ -582,6 +574,7 @@ pub fn add_watermark(
         "Type" => "Font",
         "Subtype" => "Type1",
         "BaseFont" => "Helvetica-Bold",
+        "Encoding" => "WinAnsiEncoding",
     });
 
     let alpha = opacity.clamp(0.08, 0.90);
@@ -596,22 +589,28 @@ pub fn add_watermark(
     let q_id = doc.add_object(Object::Stream(Stream::new(dictionary! {}, b"q\n".to_vec())));
     let cap_q_id = doc.add_object(Object::Stream(Stream::new(dictionary! {}, b"\nQ\n".to_vec())));
 
-    let escaped = escape_pdf_text(text);
+    let escaped = encode_pdf_winansi(text);
 
     for p in &targets {
         if let Some(&page_id) = pages.get(p) {
-            let (w, h) = get_page_size(&doc, page_id);
+            let (raw_w, raw_h) = get_page_size(&doc, page_id);
+            let rot = get_page_rotation(&doc, page_id);
+            let (vis_w, vis_h, rot_cm) = upright_transform(raw_w, raw_h, rot);
+
             ensure_page_resource(&mut doc, page_id, "Font", "F_TK_WM", font_id);
             ensure_page_resource(&mut doc, page_id, "ExtGState", "GS_TK_WM", gs_id);
 
-            let approx_text_w = text.len() as f32 * font_size * 0.58;
+            let approx_text_w = text.chars().count() as f32 * font_size * 0.58;
             let content = if diagonal {
                 let cos45 = 0.7071_f32;
                 let sin45 = 0.7071_f32;
-                let cx = (w * 0.5) - (approx_text_w * 0.5 * cos45) + (font_size * 0.25 * sin45);
-                let cy = (h * 0.5) - (approx_text_w * 0.5 * sin45) - (font_size * 0.25 * cos45);
+                let cx =
+                    (vis_w * 0.5) - (approx_text_w * 0.5 * cos45) + (font_size * 0.25 * sin45);
+                let cy =
+                    (vis_h * 0.5) - (approx_text_w * 0.5 * sin45) - (font_size * 0.25 * cos45);
                 format!(
-                    "q\n/GS_TK_WM gs\n0.35 0.35 0.35 rg\nBT\n/F_TK_WM {fs:.1} Tf\n{c:.4} {s:.4} {ns:.4} {c:.4} {x:.2} {y:.2} Tm\n({txt}) Tj\nET\nQ\n",
+                    "q\n{rcm}/GS_TK_WM gs\n0.35 0.35 0.35 rg\nBT\n/F_TK_WM {fs:.1} Tf\n{c:.4} {s:.4} {ns:.4} {c:.4} {x:.2} {y:.2} Tm\n({txt}) Tj\nET\nQ\n",
+                    rcm = rot_cm,
                     fs = font_size,
                     c = cos45,
                     s = sin45,
@@ -621,10 +620,11 @@ pub fn add_watermark(
                     txt = escaped
                 )
             } else {
-                let x = ((w - approx_text_w) * 0.5).max(24.0);
-                let y = h - font_size - 28.0;
+                let x = ((vis_w - approx_text_w) * 0.5).max(24.0);
+                let y = vis_h - font_size - 28.0;
                 format!(
-                    "q\n/GS_TK_WM gs\n0.35 0.35 0.35 rg\nBT\n/F_TK_WM {fs:.1} Tf\n1 0 0 1 {x:.2} {y:.2} Tm\n({txt}) Tj\nET\nQ\n",
+                    "q\n{rcm}/GS_TK_WM gs\n0.35 0.35 0.35 rg\nBT\n/F_TK_WM {fs:.1} Tf\n1 0 0 1 {x:.2} {y:.2} Tm\n({txt}) Tj\nET\nQ\n",
+                    rcm = rot_cm,
                     fs = font_size,
                     x = x,
                     y = y,
@@ -637,8 +637,7 @@ pub fn add_watermark(
     }
 
     doc.compress();
-    doc.save(output)
-        .map_err(|e| format!("Failed to save watermarked PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Added watermark '{}' to {} page(s): {}",
@@ -667,6 +666,7 @@ pub fn add_page_numbers(
         "Type" => "Font",
         "Subtype" => "Type1",
         "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
     });
 
     let q_id = doc.add_object(Object::Stream(Stream::new(dictionary! {}, b"q\n".to_vec())));
@@ -681,33 +681,37 @@ pub fn add_page_numbers(
             PageNumFormat::PageNOfTotal => format!("Page {} of {}", num, display_total),
         };
 
-        let (w, h) = get_page_size(&doc, page_id);
+        let (raw_w, raw_h) = get_page_size(&doc, page_id);
+        let rot = get_page_rotation(&doc, page_id);
+        let (vis_w, vis_h, rot_cm) = upright_transform(raw_w, raw_h, rot);
+
         ensure_page_resource(&mut doc, page_id, "Font", "F_TK_PN", font_id);
 
-        let approx_w = label.len() as f32 * font_size * 0.52;
+        let approx_w = label.chars().count() as f32 * font_size * 0.52;
         let margin = 28.0;
         let (x, y) = match position {
-            PageNumPosition::BottomCenter => ((w - approx_w) * 0.5, margin),
-            PageNumPosition::BottomRight => ((w - approx_w - margin).max(margin), margin),
+            PageNumPosition::BottomCenter => ((vis_w - approx_w) * 0.5, margin),
+            PageNumPosition::BottomRight => ((vis_w - approx_w - margin).max(margin), margin),
             PageNumPosition::BottomLeft => (margin, margin),
-            PageNumPosition::TopRight => {
-                ((w - approx_w - margin).max(margin), (h - margin - font_size).max(margin))
-            }
+            PageNumPosition::TopRight => (
+                (vis_w - approx_w - margin).max(margin),
+                (vis_h - margin - font_size).max(margin),
+            ),
         };
 
         let content = format!(
-            "q\n0.25 0.25 0.25 rg\nBT\n/F_TK_PN {fs:.1} Tf\n1 0 0 1 {x:.2} {y:.2} Tm\n({txt}) Tj\nET\nQ\n",
+            "q\n{rcm}0.25 0.25 0.25 rg\nBT\n/F_TK_PN {fs:.1} Tf\n1 0 0 1 {x:.2} {y:.2} Tm\n({txt}) Tj\nET\nQ\n",
+            rcm = rot_cm,
             fs = font_size,
             x = x,
             y = y,
-            txt = escape_pdf_text(&label)
+            txt = encode_pdf_winansi(&label)
         );
         append_page_content_isolated(&mut doc, page_id, q_id, cap_q_id, content.into_bytes());
     }
 
     doc.compress();
-    doc.save(output)
-        .map_err(|e| format!("Failed to save numbered PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Stamped page numbers on {} page(s): {}",
@@ -819,8 +823,7 @@ pub fn images_to_pdf(images: &[PathBuf], output: &Path, fit_a4: bool) -> Result<
         "Pages" => Object::Reference(pages_id),
     });
     doc.trailer.set("Root", Object::Reference(catalog_id));
-    doc.save(output)
-        .map_err(|e| format!("Failed to save PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
 
     Ok(format!(
         "Created PDF from {} image(s): {}",
@@ -836,12 +839,164 @@ pub fn unlock_pdf(input: &Path, output: &Path, password: &str) -> Result<String,
     }
     doc.decrypt(password)
         .map_err(|e| format!("Failed to unlock PDF (check password): {:?}", e))?;
-    doc.save(output)
-        .map_err(|e| format!("Failed to save unlocked PDF: {}", e))?;
+    save_document_atomic(&mut doc, output)?;
     Ok(format!("Unlocked PDF saved to {}", output.display()))
 }
 
 // --- Helpers ---
+
+/// Safely saves a PDF by writing to a sibling temp file first and then atomically
+/// replacing `output`, so a failed save can never corrupt or destroy an existing file.
+fn save_document_atomic(doc: &mut Document, output: &Path) -> Result<(), String> {
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = output
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output.pdf");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{}.{}.{}.tmp", file_name, pid, nanos));
+
+    if let Err(e) = doc.save(&tmp_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to save PDF: {}", e));
+    }
+
+    if let Err(e) = atomic_replace_file(&tmp_path, output) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize saved PDF: {}", e));
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::rename(src, dst).map_err(|e| e.to_string())
+}
+
+/// Encodes text for a PDF Type1 font with `/Encoding /WinAnsiEncoding` (Windows-1252).
+/// Preserves Latin-1 accented characters and common punctuation (€, £, ©, ®, ™, –, —, •)
+/// using octal escapes instead of turning non-ASCII characters into spaces.
+fn encode_pdf_winansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for ch in s.chars() {
+        let byte: Option<u8> = match ch {
+            '(' => {
+                out.push_str("\\(");
+                continue;
+            }
+            ')' => {
+                out.push_str("\\)");
+                continue;
+            }
+            '\\' => {
+                out.push_str("\\\\");
+                continue;
+            }
+            c if (0x20..=0x7E).contains(&(c as u32)) => {
+                out.push(c);
+                continue;
+            }
+            // Latin-1 Supplement (0xA0..=0xFF) maps 1:1 in WinAnsiEncoding
+            c if (0xA0..=0xFF).contains(&(c as u32)) => Some(c as u8),
+            // Windows-1252 / WinAnsi special characters (0x80..=0x9F)
+            '€' => Some(0x80),
+            '‚' => Some(0x82),
+            'ƒ' => Some(0x83),
+            '„' => Some(0x84),
+            '…' => Some(0x85),
+            '†' => Some(0x86),
+            '‡' => Some(0x87),
+            'ˆ' => Some(0x88),
+            '‰' => Some(0x89),
+            'Š' => Some(0x8A),
+            '‹' => Some(0x8B),
+            'Œ' => Some(0x8C),
+            'Ž' => Some(0x8E),
+            '‘' => Some(0x91),
+            '’' => Some(0x92),
+            '“' => Some(0x93),
+            '”' => Some(0x94),
+            '•' => Some(0x95),
+            '–' => Some(0x96),
+            '—' => Some(0x97),
+            '˜' => Some(0x98),
+            '™' => Some(0x99),
+            'š' => Some(0x9A),
+            '›' => Some(0x9B),
+            'œ' => Some(0x9C),
+            'ž' => Some(0x9E),
+            'Ÿ' => Some(0x9F),
+            _ => None,
+        };
+
+        if let Some(b) = byte {
+            out.push_str(&format!("\\{:03o}", b));
+        } else {
+            out.push('?');
+        }
+    }
+    out
+}
+
+/// Reads effective page `/Rotate` (0, 90, 180, or 270 clockwise), including inheritance from parent `/Pages`.
+fn get_page_rotation(doc: &Document, page_id: ObjectId) -> i64 {
+    let mut cur = Some(page_id);
+    let mut depth = 0;
+    while let Some(id) = cur {
+        if depth > 16 {
+            break;
+        }
+        depth += 1;
+        let Ok(dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        if let Ok(rot) = dict.get(b"Rotate").and_then(|o| o.as_i64()) {
+            return rot.rem_euclid(360);
+        }
+        cur = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    0
+}
+
+/// Returns `(visual_width, visual_height, cm_prefix)` so an overlay drawn in upright
+/// visual coordinates `(0..visual_width, 0..visual_height)` renders upright on a page
+/// rotated by `rot` degrees clockwise.
+fn upright_transform(w: f32, h: f32, rot: i64) -> (f32, f32, String) {
+    match rot.rem_euclid(360) {
+        90 => (h, w, format!("0 -1 1 0 0 {:.2} cm\n", h)),
+        180 => (w, h, format!("-1 0 0 -1 {:.2} {:.2} cm\n", w, h)),
+        270 => (h, w, format!("0 1 -1 0 {:.2} 0 cm\n", w)),
+        _ => (w, h, String::new()),
+    }
+}
 
 fn read_pdf_string(dict: &lopdf::Dictionary, key: &[u8]) -> String {
     match dict.get(key) {
@@ -860,20 +1015,6 @@ fn set_or_remove_str(dict: &mut lopdf::Dictionary, key: &str, val: &str) {
             Object::String(trimmed.as_bytes().to_vec(), StringFormat::Literal),
         );
     }
-}
-
-fn escape_pdf_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '(' => out.push_str("\\("),
-            ')' => out.push_str("\\)"),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_ascii() => out.push(c),
-            _ => out.push(' '),
-        }
-    }
-    out
 }
 
 fn get_page_size(doc: &Document, page_id: ObjectId) -> (f32, f32) {
@@ -922,15 +1063,16 @@ fn parse_mediabox(doc: &Document, dict: &lopdf::Dictionary) -> Option<(f32, f32)
     }
 }
 
-/// Copies inherited /MediaBox and /Resources from ancestor /Pages nodes onto a page
-/// so reparenting during merge never loses fonts or page dimensions.
+/// Copies inherited /MediaBox, /Resources, and /Rotate from ancestor /Pages nodes onto a page
+/// so reparenting during merge or reorder never loses fonts, dimensions, or orientation.
 fn materialize_inherited_page_attrs(doc: &Document, page_id: ObjectId, page_obj: &mut Object) {
     let Ok(page_dict) = page_obj.as_dict_mut() else {
         return;
     };
     let need_mb = !page_dict.has(b"MediaBox");
     let need_res = !page_dict.has(b"Resources");
-    if !need_mb && !need_res {
+    let need_rot = !page_dict.has(b"Rotate");
+    if !need_mb && !need_res && !need_rot {
         return;
     }
 
@@ -942,6 +1084,7 @@ fn materialize_inherited_page_attrs(doc: &Document, page_id: ObjectId, page_obj:
 
     let mut found_mb: Option<Object> = None;
     let mut found_res: Option<Object> = None;
+    let mut found_rot: Option<Object> = None;
     let mut depth = 0;
 
     while let Some(pid) = cur_parent {
@@ -962,7 +1105,15 @@ fn materialize_inherited_page_attrs(doc: &Document, page_id: ObjectId, page_obj:
                 found_res = Some(res.clone());
             }
         }
-        if (!need_mb || found_mb.is_some()) && (!need_res || found_res.is_some()) {
+        if need_rot && found_rot.is_none() {
+            if let Ok(rot) = pdict.get(b"Rotate") {
+                found_rot = Some(rot.clone());
+            }
+        }
+        if (!need_mb || found_mb.is_some())
+            && (!need_res || found_res.is_some())
+            && (!need_rot || found_rot.is_some())
+        {
             break;
         }
         cur_parent = pdict
@@ -976,6 +1127,9 @@ fn materialize_inherited_page_attrs(doc: &Document, page_id: ObjectId, page_obj:
     }
     if let Some(res) = found_res {
         page_dict.set("Resources", res);
+    }
+    if let Some(rot) = found_rot {
+        page_dict.set("Rotate", rot);
     }
 }
 

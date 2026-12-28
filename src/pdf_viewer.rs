@@ -22,6 +22,7 @@ pub fn render_pdf_page(
     password: Option<&str>,
 ) -> Result<RenderedPage, String> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let exe = std::env::current_exe().map_err(|e| format!("Cannot locate executable: {}", e))?;
@@ -29,15 +30,27 @@ pub fn render_pdf_page(
     cmd.arg("--render-page")
         .arg(path)
         .arg(page_index.to_string())
-        .arg(max_width.clamp(480, 1200).to_string());
-    if let Some(pwd) = password.filter(|s| !s.is_empty()) {
-        cmd.arg(pwd);
-    }
-    cmd.creation_flags(CREATE_NO_WINDOW);
+        .arg(max_width.clamp(480, 1200).to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
 
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to start PDF render helper: {}", e))?;
+
+    // Send password securely over stdin (never as a CLI argument visible to other processes)
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Some(pwd) = password.filter(|s| !s.is_empty()) {
+            let _ = stdin.write_all(pwd.as_bytes());
+        }
+        // Drop stdin to signal EOF to the helper
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed to wait for PDF render helper: {}", e))?;
 
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -91,7 +104,15 @@ pub fn run_render_helper_cli(args: &[std::ffi::OsString]) -> Result<(), String> 
         .to_string_lossy()
         .parse()
         .map_err(|_| "Invalid width".to_string())?;
-    let password = args.get(3).map(|s| s.to_string_lossy().into_owned());
+
+    // Read optional password securely from stdin instead of command-line args
+    let mut pwd_buf = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut pwd_buf);
+    let password = if pwd_buf.is_empty() {
+        None
+    } else {
+        Some(pwd_buf)
+    };
 
     let (safe_idx, total_pages, page_pt_w, page_pt_h, png_bytes) =
         render_pdf_page_winrt_png(path, page_index, max_w, password.as_deref())?;

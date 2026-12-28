@@ -1,0 +1,51 @@
+name: CI & Windows Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run integration tests
+        run: cargo test --verbose
+
+  release:
+    name: Build & Publish Windows Release
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package portable EXE and ZIP
+        shell: pwsh
+        run: |
+          Copy-Item target/release/rust-pdf-toolkit.exe dist/OfflinePDFToolkit.exe -Force
+          Compress-Archive -Path dist/OfflinePDFToolkit.exe, dist/Install-OfflinePDFToolkit.bat, dist/Uninstall-OfflinePDFToolkit.bat, dist/README.txt -DestinationPath dist/OfflinePDFToolkit-Windows-x64.zip -CompressionLevel Optimal -Force
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/OfflinePDFToolkit.exe
+            dist/OfflinePDFToolkit-Windows-x64.zip
+          generate_release_notes: true
