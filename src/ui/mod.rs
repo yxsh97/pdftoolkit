@@ -1,8 +1,9 @@
+pub mod components;
 pub mod home;
 pub mod tools;
 pub mod viewer;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use rust_pdf_toolkit::pdf_ops::{self, PageNumFormat, PageNumPosition, PdfMetadataInfo};
 use rust_pdf_toolkit::{pdf_viewer, sys_util};
 use std::path::PathBuf;
@@ -74,6 +75,46 @@ impl Tool {
             Tool::Unlock => "Remove password protection using the document password.",
             Tool::Merge => "Combine this PDF with additional PDF files in any order.",
             Tool::ImagesToPdf => "Convert PNG, JPG, or WebP images into a multi-page PDF.",
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            Tool::View => "READER",
+            Tool::Split | Tool::Rotate | Tool::DeleteReorder => "PAGES",
+            Tool::Compress => "OPTIMIZE",
+            Tool::Watermark | Tool::PageNumbers => "STAMP",
+            Tool::ExtractText => "TEXT",
+            Tool::Metadata => "INFO",
+            Tool::Unlock => "SECURITY",
+            Tool::Merge => "COMBINE",
+            Tool::ImagesToPdf => "CREATE",
+        }
+    }
+
+    pub fn accent(self, dark_mode: bool) -> Color32 {
+        if dark_mode {
+            match self {
+                Tool::View => Color32::from_rgb(59, 130, 246),
+                Tool::Split | Tool::Rotate | Tool::DeleteReorder => Color32::from_rgb(56, 189, 248),
+                Tool::Compress => Color32::from_rgb(52, 211, 153),
+                Tool::Watermark | Tool::PageNumbers => Color32::from_rgb(167, 139, 250),
+                Tool::ExtractText => Color32::from_rgb(251, 191, 36),
+                Tool::Metadata => Color32::from_rgb(148, 163, 184),
+                Tool::Unlock => Color32::from_rgb(251, 113, 133),
+                Tool::Merge | Tool::ImagesToPdf => Color32::from_rgb(129, 140, 248),
+            }
+        } else {
+            match self {
+                Tool::View => Color32::from_rgb(37, 99, 235),
+                Tool::Split | Tool::Rotate | Tool::DeleteReorder => Color32::from_rgb(2, 132, 199),
+                Tool::Compress => Color32::from_rgb(5, 150, 105),
+                Tool::Watermark | Tool::PageNumbers => Color32::from_rgb(124, 58, 237),
+                Tool::ExtractText => Color32::from_rgb(217, 119, 6),
+                Tool::Metadata => Color32::from_rgb(71, 85, 105),
+                Tool::Unlock => Color32::from_rgb(225, 29, 72),
+                Tool::Merge | Tool::ImagesToPdf => Color32::from_rgb(79, 70, 229),
+            }
         }
     }
 }
@@ -565,32 +606,18 @@ pub fn section_card(
     egui::Frame::NONE
         .fill(pal.card)
         .stroke(Stroke::new(1.0_f32, pal.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(18))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).strong().size(14.0).color(pal.text));
-            ui.add_space(8.0);
+            ui.label(RichText::new(title).strong().size(14.5).color(pal.text));
+            ui.add_space(10.0);
             add_contents(ui);
         });
 }
 
 pub fn primary_button(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) -> bool {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .strong()
-            .size(13.5)
-            .color(if enabled { Color32::WHITE } else { pal.muted }),
-    )
-    .fill(if enabled { pal.accent } else { pal.card })
-    .stroke(Stroke::new(
-        1.0_f32,
-        if enabled { pal.accent } else { pal.border },
-    ))
-    .corner_radius(CornerRadius::same(8))
-    .min_size(Vec2::new(165.0, 36.0));
-
-    ui.add_enabled(enabled, btn).clicked()
+    components::shiny_button(ui, pal, label, enabled, 185.0)
 }
 
 pub fn apply_visuals(ctx: &egui::Context, dark: bool, pal: &Palette) {

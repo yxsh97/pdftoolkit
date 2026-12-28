@@ -1,86 +1,93 @@
-use super::{primary_button, Palette, PdfToolkitApp, Tool};
-use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Vec2};
+use super::components::{pill_badge, shiny_button, spotlight_card, spotlight_hero_box};
+use super::{Palette, PdfToolkitApp, Tool};
+use eframe::egui::{self, RichText, Vec2};
 
 impl PdfToolkitApp {
-    /// Screen 1: Clean landing page — Open a PDF first, then options appear.
+    /// Screen 1: Clean React Bits-inspired hero screen — Open a PDF first, then options appear.
     pub fn ui_home(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
         let avail_h = ui.available_height();
-        let top_space = ((avail_h - 360.0) * 0.35).max(16.0);
+        let top_space = ((avail_h - 420.0) * 0.30).max(16.0);
         ui.add_space(top_space);
 
         ui.vertical_centered(|ui| {
-            let box_w = ui.available_width().min(560.0);
+            let box_w = ui.available_width().min(620.0);
 
-            egui::Frame::NONE
-                .fill(pal.card)
-                .stroke(Stroke::new(1.5_f32, pal.border))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::symmetric(32, 34))
-                .show(ui, |ui| {
-                    ui.set_width(box_w - 64.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("Open a PDF to get started")
-                                .strong()
-                                .size(24.0)
-                                .color(pal.text),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "Select or drag & drop a PDF file — all tools will appear once your PDF is open.",
-                            )
-                            .size(13.5)
-                            .color(pal.muted),
-                        );
-                        ui.add_space(22.0);
+            spotlight_hero_box(ui, pal, self.dark_mode, box_w, |ui| {
+                ui.vertical_centered(|ui| {
+                    pill_badge(ui, "100% OFFLINE  •  NATIVE", pal.accent, self.dark_mode);
+                    ui.add_space(14.0);
 
-                        if primary_button(ui, pal, "Open PDF File...", !self.is_busy()) {
-                            if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("PDF Documents", &["pdf"])
-                                .pick_file()
-                            {
-                                self.open_pdf(ctx, p);
-                            }
+                    ui.label(
+                        RichText::new("Open a PDF to get started")
+                            .strong()
+                            .size(26.0)
+                            .color(pal.text),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(
+                            "Select or drag & drop a PDF file — all tools will appear once your PDF is open.",
+                        )
+                        .size(13.5)
+                        .color(pal.muted),
+                    );
+                    ui.add_space(24.0);
+
+                    if shiny_button(ui, pal, "Open PDF File...", !self.is_busy(), 210.0) {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("PDF Documents", &["pdf"])
+                            .pick_file()
+                        {
+                            self.open_pdf(ctx, p);
                         }
-                    });
+                    }
                 });
+            });
 
-            ui.add_space(22.0);
+            ui.add_space(28.0);
             ui.label(
-                RichText::new("Or start without opening a single PDF:")
+                RichText::new("Or start a multi-file workflow directly:")
                     .size(12.5)
                     .color(pal.muted),
             );
-            ui.add_space(10.0);
+            ui.add_space(14.0);
 
+            let gap = 18.0;
+            let half = (box_w - gap) * 0.5;
             ui.allocate_ui_with_layout(
-                Vec2::new(box_w, 40.0),
-                egui::Layout::left_to_right(egui::Align::Center),
+                Vec2::new(box_w, 110.0),
+                egui::Layout::left_to_right(egui::Align::Min),
                 |ui| {
-                    let half = (box_w - 12.0) * 0.5;
-                    let merge_btn = egui::Button::new(
-                        RichText::new("Merge Multiple PDFs").strong().color(pal.text),
-                    )
-                    .fill(pal.card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(half, 38.0));
-                    if ui.add(merge_btn).clicked() {
+                    if spotlight_card(
+                        ui,
+                        pal,
+                        self.dark_mode,
+                        "home_merge",
+                        Vec2::new(half, 108.0),
+                        Tool::Merge.accent(self.dark_mode),
+                        "COMBINE",
+                        "Merge Multiple PDFs",
+                        "Combine several PDF files in any custom order.",
+                        false,
+                    ) {
                         self.merge_files.clear();
                         self.enter_tool(ctx, Tool::Merge);
                     }
 
-                    ui.add_space(12.0);
+                    ui.add_space(gap);
 
-                    let img_btn = egui::Button::new(
-                        RichText::new("Images to PDF").strong().color(pal.text),
-                    )
-                    .fill(pal.card)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(half, 38.0));
-                    if ui.add(img_btn).clicked() {
+                    if spotlight_card(
+                        ui,
+                        pal,
+                        self.dark_mode,
+                        "home_images",
+                        Vec2::new(half, 108.0),
+                        Tool::ImagesToPdf.accent(self.dark_mode),
+                        "CREATE",
+                        "Images to PDF",
+                        "Turn PNG, JPG, or WebP images into a clean PDF.",
+                        false,
+                    ) {
                         self.enter_tool(ctx, Tool::ImagesToPdf);
                     }
                 },
@@ -88,21 +95,24 @@ impl PdfToolkitApp {
         });
     }
 
-    /// Screen 2: Options Hub — shown after a PDF is opened, and returned to on Back.
+    /// Screen 2: Spacious React Bits Spotlight Bento Grid — shown after a PDF is opened,
+    /// and returned to on Back.
     pub fn ui_action_hub(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("What would you like to do with this PDF?")
                         .strong()
-                        .size(21.0)
+                        .size(22.0)
                         .color(pal.text),
                 );
-                ui.add_space(2.0);
+                ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Choose an action below. You can press Back anytime to return to these options.")
-                        .size(13.0)
-                        .color(pal.muted),
+                    RichText::new(
+                        "Pick an action below. Press Back anytime to return to these options.",
+                    )
+                    .size(13.0)
+                    .color(pal.muted),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -120,9 +130,10 @@ impl PdfToolkitApp {
             });
         });
 
-        ui.add_space(16.0);
+        ui.add_space(22.0);
 
-        let avail_w = ui.available_width();
+        // Generous breathing room between every option card
+        let avail_w = (ui.available_width() - 8.0).max(260.0);
         let cols: usize = if avail_w >= 860.0 {
             3
         } else if avail_w >= 540.0 {
@@ -130,9 +141,9 @@ impl PdfToolkitApp {
         } else {
             1
         };
-        let gap = 12.0;
-        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(200.0);
-        let card_h = 84.0;
+        let gap = 18.0;
+        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(220.0);
+        let card_h = 114.0;
 
         let mut chosen_tool: Option<Tool> = None;
 
@@ -145,74 +156,27 @@ impl PdfToolkitApp {
                     .show(ui, |ui| {
                         for (idx, tool) in Tool::pdf_actions().into_iter().enumerate() {
                             let is_primary = tool == Tool::View;
-                            let _ = ui.allocate_ui_with_layout(
+                            if spotlight_card(
+                                ui,
+                                pal,
+                                self.dark_mode,
+                                ("action_card", tool),
                                 Vec2::new(card_w, card_h),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    let rect = ui.max_rect();
-                                    let interact = ui.interact(
-                                        rect,
-                                        ui.id().with(("action_card", tool)),
-                                        egui::Sense::click(),
-                                    );
-                                    let hovered = interact.hovered();
-                                    let fill = if hovered {
-                                        pal.card_hover
-                                    } else if is_primary {
-                                        pal.accent_soft
-                                    } else {
-                                        pal.card
-                                    };
-                                    let border = if hovered || is_primary {
-                                        pal.accent
-                                    } else {
-                                        pal.border
-                                    };
+                                tool.accent(self.dark_mode),
+                                tool.badge(),
+                                tool.label(),
+                                tool.short_desc(),
+                                is_primary,
+                            ) {
+                                chosen_tool = Some(tool);
+                            }
 
-                                    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        CornerRadius::same(10),
-                                        Stroke::new(
-                                            if hovered || is_primary { 1.3_f32 } else { 1.0_f32 },
-                                            border,
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-
-                                    let inner = rect.shrink2(Vec2::new(14.0, 12.0));
-                                    ui.allocate_new_ui(
-                                        egui::UiBuilder::new().max_rect(inner),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(tool.label())
-                                                    .strong()
-                                                    .size(14.5)
-                                                    .color(if is_primary {
-                                                        pal.accent
-                                                    } else {
-                                                        pal.text
-                                                    }),
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new(tool.short_desc())
-                                                    .size(12.0)
-                                                    .color(pal.muted),
-                                            );
-                                        },
-                                    );
-
-                                    if interact.clicked() {
-                                        chosen_tool = Some(tool);
-                                    }
-                                },
-                            );
                             if (idx + 1) % cols == 0 {
                                 ui.end_row();
                             }
                         }
                     });
+                ui.add_space(16.0);
             });
 
         if let Some(t) = chosen_tool {
