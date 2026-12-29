@@ -7,6 +7,12 @@ Download the latest standalone **`OfflinePDFToolkit.exe`** (~5 MB) or **`Offline
 
 No Rust, .NET, WebView2, or Visual C++ Redistributable required.
 
+## Screenshots
+
+| Home Screen (Open PDF) | Options Hub (3-Column Spotlight Grid) |
+| --- | --- |
+| ![Home Screen](docs/screenshots/home.png) | ![Options Hub](docs/screenshots/action-hub.png) |
+
 ## Workflow & UI
 1. **Open a PDF** (browse or drag & drop) — or jump straight into **Merge Multiple PDFs** / **Images to PDF**.
 2. **Choose an action** from the spacious **Options Hub** featuring native Rust React Bits–inspired **Spotlight Cards** (cursor-following radial glow, color-coded category pills) and **Shiny Buttons**.

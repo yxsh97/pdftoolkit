@@ -55,9 +55,10 @@ impl PdfToolkitApp {
             let gap = 18.0;
             let half = (box_w - gap) * 0.5;
             ui.allocate_ui_with_layout(
-                Vec2::new(box_w, 110.0),
+                Vec2::new(box_w, 114.0),
                 egui::Layout::left_to_right(egui::Align::Min),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
                     if spotlight_card(
                         ui,
                         pal,
@@ -73,8 +74,6 @@ impl PdfToolkitApp {
                         self.merge_files.clear();
                         self.enter_tool(ctx, Tool::Merge);
                     }
-
-                    ui.add_space(gap);
 
                     if spotlight_card(
                         ui,
@@ -132,29 +131,33 @@ impl PdfToolkitApp {
 
         ui.add_space(22.0);
 
-        // Generous breathing room between every option card
-        let avail_w = (ui.available_width() - 8.0).max(260.0);
-        let cols: usize = if avail_w >= 860.0 {
+        // Generous breathing room between every option card (explicit rows for exact 3-col fit)
+        let avail_w = (ui.available_width() - 12.0).max(260.0);
+        let cols: usize = if avail_w >= 820.0 {
             3
-        } else if avail_w >= 540.0 {
+        } else if avail_w >= 520.0 {
             2
         } else {
             1
         };
-        let gap = 18.0;
-        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(220.0);
-        let card_h = 114.0;
+        let gap = 16.0;
+        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(200.0);
+        let card_h = 112.0;
 
         let mut chosen_tool: Option<Tool> = None;
+        let actions = Tool::pdf_actions();
 
         egui::ScrollArea::vertical()
             .id_salt("action_hub_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Grid::new("action_hub_grid")
-                    .spacing([gap, gap])
-                    .show(ui, |ui| {
-                        for (idx, tool) in Tool::pdf_actions().into_iter().enumerate() {
+                for (row_idx, row) in actions.chunks(cols).enumerate() {
+                    if row_idx > 0 {
+                        ui.add_space(gap);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &tool in row {
                             let is_primary = tool == Tool::View;
                             if spotlight_card(
                                 ui,
@@ -170,12 +173,9 @@ impl PdfToolkitApp {
                             ) {
                                 chosen_tool = Some(tool);
                             }
-
-                            if (idx + 1) % cols == 0 {
-                                ui.end_row();
-                            }
                         }
                     });
+                }
                 ui.add_space(16.0);
             });
 
